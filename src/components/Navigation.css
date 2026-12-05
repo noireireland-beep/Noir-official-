@@ -50,10 +50,11 @@
   box-shadow: 0 18px 40px -15px rgba(0, 0, 0, 0.75);
 }
 
-/* Asymmetric 12-Column Swiss Ledger Grid (5 : 4 : 3 Ratio) */
+/* Asymmetric 3-Zone Architectural Grid: prevents middle routes from clipping right utility on laptop widths */
 .noire-header__grid {
   display: grid;
-  grid-template-columns: 5fr 4fr 3fr;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: clamp(1rem, 2.5vw, 2.5rem);
   align-items: center;
   height: var(--header-height-resting);
   padding: 0 var(--header-gutter);
@@ -197,16 +198,17 @@
    ========================================================================== */
 
 .noire-header__zone--datum {
-  padding-left: 1.5rem;
-  gap: 1.5rem;
+  padding-left: clamp(0.75rem, 1.5vw, 1.5rem);
+  gap: clamp(0.75rem, 1.5vw, 1.5rem);
   justify-content: space-between;
+  min-width: 0;
 }
 
 /* Preserved editorial routes seamlessly integrated into the architectural scheme */
 .noire-routes {
   display: flex;
   align-items: center;
-  gap: 1.5rem;
+  gap: clamp(0.875rem, 1.4vw, 1.5rem);
 }
 
 .noire-route-link {
@@ -491,6 +493,16 @@
 /* ==========================================================================
    SEPARATELY CONSIDERED MOBILE LAYOUT (< 768px)
    ========================================================================== */
+
+@media (max-width: 1380px) {
+  .noire-datum {
+    display: none;
+  }
+
+  .noire-header__zone--datum {
+    justify-content: center;
+  }
+}
 
 @media (max-width: 1024px) {
   .noire-routes {

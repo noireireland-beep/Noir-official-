@@ -20,6 +20,8 @@ import { Footer } from './components/Footer';
 import { PolaroidSection } from './components/PolaroidSection';
 import { ArchivePreloader } from './components/ArchivePreloader';
 import { CustomerCareModal, CareModalTab } from './components/CustomerCareModal';
+import { CartToast, CartToastData } from './components/CartToast';
+import { addCartVariantItem } from './utils/cartSelection';
 import {
   computeArchiveTargetScrollY,
   computeStoryReplayScrollY,
@@ -51,12 +53,15 @@ export default function App() {
 
   const [selectedColor, setSelectedColor] = useState<'carbon' | 'blue-charcoal'>('carbon');
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const cartItemsRef = React.useRef<CartItem[]>([]);
+  const [cartToast, setCartToast] = useState<CartToastData | null>(null);
   const [isCartOpen, setIsCartOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const s = new URLSearchParams(window.location.search).get('stripe_status');
     return s === 'success' || s === 'cancelled';
   });
   const [isCareModalOpen, setIsCareModalOpen] = useState<boolean>(false);
+  const [isSizeGuideModalOpen, setIsSizeGuideModalOpen] = useState<boolean>(false);
   const [careModalTab, setCareModalTab] = useState<CareModalTab>('returns');
   const [isArchiveReady, setIsArchiveReady] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -73,6 +78,8 @@ export default function App() {
   const prevScrollYRef = React.useRef<number>(0);
   const lastNativeScrollTimeRef = React.useRef<number>(0);
   const isGuardSettlingRef = React.useRef<boolean>(false);
+  const guardCatchAtRef = React.useRef<number>(0);
+  const guardRafRef = React.useRef<number | null>(null);
   const guardUnlockTimerRef = React.useRef<number | null>(null);
   const isModalOpenRef = React.useRef<boolean>(false);
 
@@ -291,12 +298,13 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleCareHash);
   }, []);
 
-  // Disable background scrolling while inside acquisition dossier or client care modal
+  // Disable background scrolling while inside acquisition dossier, size guide, or client care modal
   useEffect(() => {
-    isModalOpenRef.current = isCartOpen || isCareModalOpen;
+    const anyModalOpen = isCartOpen || isCareModalOpen || isSizeGuideModalOpen;
+    isModalOpenRef.current = anyModalOpen;
     if (isAdminRoute) return;
 
-    if (isCartOpen || isCareModalOpen) {
+    if (anyModalOpen) {
       lenisRef.current?.stop();
       document.body.style.overflow = 'hidden';
     } else if (isArchiveReady) {
@@ -304,7 +312,7 @@ export default function App() {
       document.body.style.overflow = '';
       document.body.style.touchAction = '';
     }
-  }, [isAdminRoute, isCartOpen, isCareModalOpen, isArchiveReady]);
+  }, [isAdminRoute, isCartOpen, isCareModalOpen, isSizeGuideModalOpen, isArchiveReady]);
 
   useEffect(() => {
     if (isAdminRoute) {
@@ -327,7 +335,7 @@ export default function App() {
     const isTouch = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 
     const lenis = new Lenis({
-      duration: isTouch ? 0.9 : 1.2,
+      duration: isTouch ? 0.9 : 1.18,
       easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
       orientation: 'vertical',
       gestureOrientation: 'vertical',
@@ -335,7 +343,30 @@ export default function App() {
       wheelMultiplier: 0.95,
       touchMultiplier: 1.1,
       syncTouch: false, // Ensures natural non-blocking touch scroll momentum on mobile
-      virtualScroll: () => !isGuardSettlingRef.current,
+      virtualScroll: (e) => {
+        if (!isGuardSettlingRef.current) return true;
+        const elapsed = performance.now() - guardCatchAtRef.current;
+        const absDelta = Math.abs(e.deltaY ?? 0);
+        // Absorb only the immediate inertial tail of the triggering flick;
+        // any intentional continued user scroll releases the guard instantaneously.
+        if (elapsed < 130 || (elapsed < 260 && absDelta < 12)) {
+          return false;
+        }
+        isGuardSettlingRef.current = false;
+        if (guardUnlockTimerRef.current !== null) {
+          window.clearTimeout(guardUnlockTimerRef.current);
+          guardUnlockTimerRef.current = null;
+        }
+        if (guardRafRef.current !== null) {
+          window.cancelAnimationFrame(guardRafRef.current);
+          guardRafRef.current = null;
+        }
+        if ((e.deltaY ?? 0) > 0) {
+          archiveGuardStateRef.current.caughtEntry = true;
+          archiveGuardStateRef.current.caughtPurchasing = true;
+        }
+        return true;
+      },
     });
 
     lenisRef.current = lenis;
@@ -370,39 +401,46 @@ export default function App() {
 
     const settleScrollToLandmark = (targetY: number) => {
       isGuardSettlingRef.current = true;
+      guardCatchAtRef.current = performance.now();
       prevScrollYRef.current = targetY;
 
       if (guardUnlockTimerRef.current !== null) {
         window.clearTimeout(guardUnlockTimerRef.current);
+        guardUnlockTimerRef.current = null;
+      }
+      if (guardRafRef.current !== null) {
+        window.cancelAnimationFrame(guardRafRef.current);
+        guardRafRef.current = null;
       }
 
-      const shouldArrestMobileMomentum = isTouch && window.innerWidth < 768;
-      if (shouldArrestMobileMomentum) {
-        document.body.style.overflow = 'hidden';
-      }
+      const distance = Math.abs(targetY - window.scrollY);
+      const durationSec = Math.min(0.92, Math.max(0.55, 0.48 + distance / 1800));
+      const releaseDelayMs = Math.round(durationSec * 1000) + 80;
 
       const releaseGuard = () => {
         if (guardUnlockTimerRef.current !== null) {
           window.clearTimeout(guardUnlockTimerRef.current);
           guardUnlockTimerRef.current = null;
         }
-        if (shouldArrestMobileMomentum && !isModalOpenRef.current) {
-          document.body.style.overflow = '';
-        }
         prevScrollYRef.current = window.scrollY;
         isGuardSettlingRef.current = false;
       };
 
-      guardUnlockTimerRef.current = window.setTimeout(releaseGuard, 580);
+      guardUnlockTimerRef.current = window.setTimeout(releaseGuard, releaseDelayMs);
 
-      lenis.scrollTo(targetY, {
-        duration: 0.46,
-        lock: true,
-        force: true,
-        userData: { archiveGuard: true },
-        onComplete: () => {
-          window.setTimeout(releaseGuard, 90);
-        },
+      // Schedule outside Lenis scroll callback to avoid single-frame re-entrancy jitter
+      guardRafRef.current = window.requestAnimationFrame(() => {
+        guardRafRef.current = null;
+        lenis.scrollTo(targetY, {
+          duration: durationSec,
+          easing: (t) => 1 - Math.pow(1 - t, 3.2),
+          lock: false,
+          force: false,
+          userData: { archiveGuard: true },
+          onComplete: () => {
+            window.setTimeout(releaseGuard, 50);
+          },
+        });
       });
     };
 
@@ -546,39 +584,51 @@ export default function App() {
         window.clearTimeout(guardUnlockTimerRef.current);
         guardUnlockTimerRef.current = null;
       }
+      if (guardRafRef.current !== null) {
+        window.cancelAnimationFrame(guardRafRef.current);
+        guardRafRef.current = null;
+      }
       gsap.ticker.remove(updateRaf);
       lenis.destroy();
       lenisRef.current = null;
     };
   }, [isAdminRoute]);
 
+  React.useEffect(() => {
+    cartItemsRef.current = cartItems;
+  }, [cartItems]);
+
   const totalCartCount = cartItems.reduce((acc, item) => acc + item.quantity, 0);
 
-  const handleAddToCart = (colorway: 'carbon' | 'blue-charcoal', size: string) => {
-    if (size === 'S') return;
-    setCartItems((prev) => {
-      const existing = prev.find((i) => i.colorway === colorway && i.size === size);
-      if (existing) {
-        return prev.map((i) =>
-          i.colorway === colorway && i.size === size
-            ? { ...i, quantity: Math.min(5, i.quantity + 1) }
-            : i
-        );
-      }
-      return [...prev, { colorway, size, quantity: 1 }];
-    });
-    setIsCartOpen(true);
-  };
+  const handleAddToCart = React.useCallback((colorway: 'carbon' | 'blue-charcoal', size: string) => {
+    const result = addCartVariantItem(cartItemsRef.current, colorway, size);
+    if (!result.added) return;
+    cartItemsRef.current = result.nextItems;
+    setCartItems(result.nextItems);
+
+    if (!isCartOpen) {
+      setCartToast({
+        id: Date.now() + Math.random(),
+        colorway,
+        size,
+        itemQuantity: result.itemQuantity,
+        totalCount: result.totalCount,
+        maxReached: result.maxReached,
+      });
+    }
+  }, [isCartOpen]);
 
   const handleRemoveCartItem = (index: number) => {
-    setCartItems((prev) => prev.filter((_, i) => i !== index));
+    const next = cartItemsRef.current.filter((_, i) => i !== index);
+    cartItemsRef.current = next;
+    setCartItems(next);
   };
 
   const handleUpdateQuantity = (index: number, quantity: number) => {
     const clamped = Math.max(1, Math.min(5, quantity));
-    setCartItems((prev) =>
-      prev.map((item, i) => (i === index ? { ...item, quantity: clamped } : item))
-    );
+    const next = cartItemsRef.current.map((item, i) => (i === index ? { ...item, quantity: clamped } : item));
+    cartItemsRef.current = next;
+    setCartItems(next);
   };
 
   const handlePreloaderComplete = React.useCallback(() => {
@@ -688,6 +738,7 @@ export default function App() {
 
     archiveGuardStateRef.current.caughtEntry = true;
     isGuardSettlingRef.current = true;
+    guardCatchAtRef.current = performance.now();
     prevScrollYRef.current = targetY;
 
     if (guardUnlockTimerRef.current !== null) {
@@ -696,9 +747,10 @@ export default function App() {
 
     if (lenisRef.current) {
       lenisRef.current.scrollTo(targetY, {
-        duration: 0.48,
-        lock: true,
-        force: true,
+        duration: 0.65,
+        easing: (t) => 1 - Math.pow(1 - t, 3.2),
+        lock: false,
+        force: false,
         userData: { archiveGuard: true },
         onComplete: () => {
           prevScrollYRef.current = window.scrollY;
@@ -712,7 +764,7 @@ export default function App() {
     guardUnlockTimerRef.current = window.setTimeout(() => {
       prevScrollYRef.current = window.scrollY;
       isGuardSettlingRef.current = false;
-    }, 580);
+    }, 720);
   }, []);
 
   const handleOpenCareModal = (tab: CareModalTab = 'returns') => {
@@ -796,6 +848,7 @@ export default function App() {
           onAddToCart={handleAddToCart}
           onOpenCareModal={handleOpenCareModal}
           onReplayStory={handleReplayStory}
+          onSizeGuideOpenChange={setIsSizeGuideModalOpen}
         />
 
         {/* Tactile Commemorative Polaroid Section — with zero external text below lookbook measurements note */}
@@ -821,6 +874,13 @@ export default function App() {
 
       {/* Footnote & Heritage Statement with accessible policy links */}
       <Footer onOpenCareModal={handleOpenCareModal} />
+
+      {/* Subtle Non-Interrupting Cart Add Confirmation Toast */}
+      <CartToast
+        toast={cartToast}
+        onDismiss={() => setCartToast(null)}
+        onOpenBag={() => setIsCartOpen(true)}
+      />
 
       {/* Dedicated Customer Care & Statutory Rights Dossier Modal */}
       <CustomerCareModal 

@@ -11,6 +11,7 @@ import {
   getStoryProgressStateForSlide,
   stepStorySlide,
   evaluateWheelStoryStep,
+  shouldShowStoryGlassBar,
   StoryProgressState,
 } from '../utils/mobileStoryNavigation';
 
@@ -141,7 +142,7 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
       }
 
       // Initial resting state
-      gsap.set(heroFigureContainerRef.current, { y: 0, opacity: 1, transformOrigin: '50% 68%' });
+      gsap.set(heroFigureContainerRef.current, { y: 0, autoAlpha: 1, pointerEvents: 'auto', transformOrigin: '50% 68%' });
       gsap.set(redWordmarkRef.current, { y: 0, opacity: 0.95, scale: 1 });
       gsap.set([heroHeadRef.current, heroFootRef.current], { y: 0, opacity: 1 });
       gsap.set(topMetaRef.current, { opacity: 1, y: 0 });
@@ -252,14 +253,15 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
           0
         );
 
-        // Hero figure fades out completely before Chapter 01
+        // Hero figure fades out completely and drops pointer events before Chapter 01
         scrubTl.fromTo(heroFigureContainerRef.current,
-          { scale: 1, x: 0, y: 0, opacity: 1 },
+          { scale: 1, x: 0, y: 0, autoAlpha: 1, pointerEvents: 'auto' },
           {
             scale: 1.35,
             x: -30,
             y: '8vh',
-            opacity: 0,
+            autoAlpha: 0,
+            pointerEvents: 'none',
             duration: 0.65,
             ease: 'power2.inOut',
             immediateRender: false,
@@ -637,6 +639,30 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
             window.removeEventListener('noire:skip-story', onSkipEvent);
           };
         }
+
+        // Desktop: respond cleanly to Skip Intro / Replay Story transitions
+        const onDesktopReplayEvent = () => {
+          if (videoRef.current) {
+            videoRef.current.pause();
+            videoRef.current.currentTime = 0;
+          }
+          setStoryState(getStoryChapterForProgress(0.08));
+        };
+
+        const onDesktopSkipEvent = () => {
+          if (videoRef.current) {
+            videoRef.current.pause();
+          }
+          setStoryState(getStoryChapterForProgress(1));
+        };
+
+        window.addEventListener('noire:replay-story', onDesktopReplayEvent);
+        window.addEventListener('noire:skip-story', onDesktopSkipEvent);
+
+        return () => {
+          window.removeEventListener('noire:replay-story', onDesktopReplayEvent);
+          window.removeEventListener('noire:skip-story', onDesktopSkipEvent);
+        };
       }
     }, containerRef);
 
@@ -675,95 +701,105 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
           style={{ opacity: 0 }}
         />
 
-        {/* Top Metadata Strip: Desktop centered datum preserved; Mobile stripped of extra text with refined architectural Skip link */}
+        {/* Top Metadata Strip: Clears fixed 88px desktop header + provides Clear Liquid Glass Skip Intro on both Mobile & Desktop */}
         <div 
           ref={topMetaRef}
-          className="absolute top-[4.5rem] md:top-20 left-0 right-0 z-40 pointer-events-none px-4 sm:px-8 md:px-12 lg:px-16"
+          className="absolute top-[4.5rem] md:top-[6.25rem] left-0 right-0 z-40 pointer-events-none px-4 sm:px-8 md:px-12 lg:px-16"
         >
-          {/* Desktop & Tablet: Original centered datum strip */}
-          <div className="hidden md:flex max-w-7xl mx-auto items-center justify-center text-xs font-mono-archive tracking-[0.2em] text-[#D6CCBA]/55 border-b border-[#D6CCBA]/10 pb-2.5">
-            <span>TWO COLOURWAYS · 88 NUMBERED SETS</span>
-          </div>
+          <div className="max-w-7xl mx-auto grid grid-cols-[1fr_auto] md:grid-cols-[1fr_auto_1fr] items-center gap-3">
+            <div className="hidden md:block" aria-hidden="true" />
 
-          {/* Mobile: Apple Clear Liquid Glass Skip capsule with scroll-triggered optics */}
-          {onSkipStory && (
-            <div className="flex md:hidden items-center justify-end">
-              <LiquidGlassBar
-                as="button"
-                type="button"
-                onClick={onSkipStory}
-                frostOpacity={0.12}
-                saturation={1.12}
-                scrollProgress={storyState.percent / 100}
-                className="pointer-events-auto inline-flex items-center justify-center min-h-[36px] sm:min-h-[38px] px-3.5 sm:px-4 py-1.5 border border-white/20 font-mono-archive text-[10px] sm:text-[11px] font-medium uppercase tracking-[0.18em] sm:tracking-[0.2em] text-[#F5EFEB] hover:text-white transition-transform duration-200 cursor-pointer whitespace-nowrap active:scale-[0.97]"
-              >
-                <span style={{ textShadow: '0 1px 2px rgba(0, 0, 0, 0.45)' }}>Skip intro</span>
-                <span aria-hidden="true" className="text-[#FF0800] font-bold">→</span>
-              </LiquidGlassBar>
+            {/* Desktop & Tablet: Centered datum strip */}
+            <div className="hidden md:flex items-center justify-center text-xs font-mono-archive tracking-[0.2em] text-[#D6CCBA]/60 border-b border-[#D6CCBA]/12 pb-2 px-4 whitespace-nowrap">
+              <span>TWO COLOURWAYS · 88 NUMBERED SETS</span>
             </div>
-          )}
-        </div>
 
-        {/* Mobile Active Storytelling Apple Clear Liquid Glass Bar (<768px) */}
-        {onSkipStory && (
-          <div
-            className={`md:hidden absolute top-[4.5rem] sm:top-[4.75rem] inset-x-2.5 min-[375px]:inset-x-3.5 sm:inset-x-6 z-[45] transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              storyState.isStoryActive
-                ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
-                : 'opacity-0 -translate-y-1.5 scale-[0.98] pointer-events-none'
-            }`}
-            aria-hidden={!storyState.isStoryActive}
-          >
-            <LiquidGlassBar
-              frostOpacity={0.14}
-              saturation={1.12}
-              scrollProgress={storyState.percent / 100}
-              className="w-full max-w-[540px] mx-auto px-3 min-[375px]:px-3.5 sm:px-4.5 py-2 sm:py-2.5 border border-white/20"
-            >
-              <div className="flex items-center justify-between gap-1.5 min-[375px]:gap-2.5 sm:gap-3">
-                <div
-                  className="min-w-0 flex-1 flex items-center gap-1 min-[375px]:gap-1.5 text-[8.5px] min-[375px]:text-[9.5px] sm:text-[11px] font-mono-archive uppercase tracking-[0.08em] min-[375px]:tracking-[0.14em] sm:tracking-[0.18em] text-white"
-                  style={{ textShadow: '0 1px 3px rgba(0, 0, 0, 0.55)' }}
-                >
-                  <span className="text-[#FF0800] font-bold shrink-0">
-                    {storyState.chapter.code}/0{TOTAL_STORY_CHAPTERS}
-                  </span>
-                  <span className="text-white/45 shrink-0" aria-hidden="true">·</span>
-                  <span className="truncate text-[#F5EFEB]/95">{storyState.chapter.label}</span>
-                </div>
-
-                <button
+            {/* Mobile & Desktop: Apple Clear Liquid Glass Skip Intro Control */}
+            {onSkipStory ? (
+              <div className="col-span-2 md:col-span-1 flex items-center justify-end">
+                <LiquidGlassBar
+                  as="button"
                   type="button"
                   onClick={onSkipStory}
-                  tabIndex={storyState.isStoryActive ? 0 : -1}
-                  className="min-h-[28px] min-[375px]:min-h-[32px] sm:min-h-[34px] px-2 min-[375px]:px-2.5 sm:px-3.5 py-1 rounded-full bg-white/12 hover:bg-white/22 border border-white/20 font-mono-archive text-[8.5px] min-[375px]:text-[9.5px] sm:text-[10.5px] font-medium uppercase tracking-[0.1em] min-[375px]:tracking-[0.15em] sm:tracking-[0.18em] text-white transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 sm:gap-1.5 active:scale-[0.97]"
-                  style={{
-                    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28)',
-                    textShadow: '0 1px 2px rgba(0, 0, 0, 0.45)',
-                  }}
+                  frostOpacity={0.12}
+                  saturation={1.12}
+                  scrollProgress={storyState.percent / 100}
+                  ariaLabel="Skip intro and jump to Garment Archive"
+                  className="pointer-events-auto inline-flex items-center justify-center min-h-[36px] sm:min-h-[38px] px-3.5 sm:px-4 py-1.5 border border-white/20 font-mono-archive text-[10px] sm:text-[11px] font-medium uppercase tracking-[0.18em] sm:tracking-[0.2em] text-[#F5EFEB] hover:text-white transition-transform duration-200 cursor-pointer whitespace-nowrap active:scale-[0.97]"
                 >
-                  <span>Skip intro</span>
+                  <span style={{ textShadow: '0 1px 2px rgba(0, 0, 0, 0.45)' }}>Skip intro</span>
                   <span aria-hidden="true" className="text-[#FF0800] font-bold">→</span>
-                </button>
+                </LiquidGlassBar>
               </div>
-
-              {/* Integrated inner liquid progress filament */}
-              <div
-                className="mt-2 mx-1.5 sm:mx-2 h-[2px] rounded-full bg-white/15 overflow-hidden"
-                role="progressbar"
-                aria-label="Storytelling slide progress"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={storyState.percent}
-              >
-                <div
-                  className="h-full rounded-full bg-white/90 shadow-[0_0_8px_rgba(255,255,255,0.65)] transition-[width] duration-300 ease-out"
-                  style={{ width: `${storyState.percent}%` }}
-                />
-              </div>
-            </LiquidGlassBar>
+            ) : (
+              <div className="hidden md:block" aria-hidden="true" />
+            )}
           </div>
-        )}
+        </div>
+
+        {/* Active Storytelling Apple Clear Liquid Glass Bar (Mobile & Desktop) */}
+        {onSkipStory && (() => {
+          const isGlassBarVisible = shouldShowStoryGlassBar(storyState);
+          return (
+            <div
+              className={`absolute top-[4.45rem] sm:top-[4.75rem] md:top-[4.85rem] inset-x-2.5 min-[375px]:inset-x-3.5 sm:inset-x-6 z-[45] transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isGlassBarVisible
+                  ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
+                  : 'opacity-0 -translate-y-1.5 scale-[0.98] pointer-events-none'
+              }`}
+              aria-hidden={!isGlassBarVisible}
+            >
+              <LiquidGlassBar
+                frostOpacity={0.14}
+                saturation={1.12}
+                scrollProgress={storyState.percent / 100}
+                className="w-full max-w-[540px] md:max-w-[660px] mx-auto px-3 min-[375px]:px-3.5 sm:px-5 py-2 sm:py-2.5 border border-white/20"
+              >
+                <div className="flex items-center justify-between gap-2 sm:gap-4">
+                  <div
+                    className="min-w-0 flex-1 flex items-center gap-1.5 text-[9px] min-[375px]:text-[10px] sm:text-[11px] font-mono-archive uppercase tracking-[0.1em] min-[375px]:tracking-[0.14em] sm:tracking-[0.18em] text-white"
+                    style={{ textShadow: '0 1px 3px rgba(0, 0, 0, 0.55)' }}
+                  >
+                    <span className="text-[#FF0800] font-bold shrink-0">
+                      {storyState.chapter.code}/0{TOTAL_STORY_CHAPTERS}
+                    </span>
+                    <span className="text-white/45 shrink-0" aria-hidden="true">·</span>
+                    <span className="truncate text-[#F5EFEB]/95">{storyState.chapter.label}</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onSkipStory}
+                    tabIndex={isGlassBarVisible ? 0 : -1}
+                    className="min-h-[28px] min-[375px]:min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-4 py-1 rounded-full bg-white/12 hover:bg-white/22 border border-white/20 font-mono-archive text-[9px] min-[375px]:text-[10px] sm:text-[11px] font-medium uppercase tracking-[0.12em] sm:tracking-[0.18em] text-white transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 active:scale-[0.97]"
+                    style={{
+                      boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28)',
+                      textShadow: '0 1px 2px rgba(0, 0, 0, 0.45)',
+                    }}
+                  >
+                    <span>Skip intro</span>
+                    <span aria-hidden="true" className="text-[#FF0800] font-bold">→</span>
+                  </button>
+                </div>
+
+                {/* Integrated inner liquid progress filament */}
+                <div
+                  className="mt-2 mx-1.5 sm:mx-2 h-[2px] rounded-full bg-white/15 overflow-hidden"
+                  role="progressbar"
+                  aria-label="Storytelling slide progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={storyState.percent}
+                >
+                  <div
+                    className="h-full rounded-full bg-white/90 shadow-[0_0_8px_rgba(255,255,255,0.65)] transition-[width] duration-300 ease-out"
+                    style={{ width: `${storyState.percent}%` }}
+                  />
+                </div>
+              </LiquidGlassBar>
+            </div>
+          );
+        })()}
 
         {/* Layer 1 (BEHIND HERO FIGURE): Mathematically Centered Symmetrical Red Extenda Wordmark */}
         <div 
@@ -799,7 +835,7 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
           onTouchEnd={handleTouchEnd}
           onMouseDown={handleTouchStart}
           onMouseUp={handleTouchEnd}
-          className="hero-figure-layer absolute inset-x-0 bottom-0 z-20 h-full flex items-end justify-center pointer-events-auto cursor-grab active:cursor-grabbing select-none transform-gpu"
+          className="hero-figure-layer absolute inset-x-0 bottom-0 z-20 h-full flex items-end justify-center pointer-events-auto cursor-default select-none transform-gpu"
         >
           {/* Horizontal Track Container */}
           <div 
@@ -838,15 +874,15 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
         </div>
 
         {/* Layer 3: Opening Frame Typography & Headline & Docked Controls (Reverses on Scroll) */}
-        <div className="absolute inset-0 z-30 pointer-events-none flex flex-col justify-between pt-28 sm:pt-32 pb-8 sm:pb-10 md:pb-12 px-6 sm:px-8 md:px-12 lg:px-16 max-w-7xl mx-auto w-full">
+        <div className="absolute inset-0 z-30 pointer-events-none flex flex-col justify-between pt-28 sm:pt-32 md:pt-[6.75rem] xl:pt-36 pb-8 sm:pb-10 md:pb-12 px-6 sm:px-8 md:px-12 lg:px-16 max-w-7xl mx-auto w-full">
           
           {/* Top Headline Block */}
           <div ref={heroHeadRef} className="max-w-lg lg:max-w-xl">
-            <p className="font-mono-archive text-[10px] md:text-xs text-[#D6CCBA]/70 uppercase tracking-[0.2em] mb-2.5">
+            <p className="font-mono-archive text-[10px] md:text-xs text-[#D6CCBA]/70 uppercase tracking-[0.2em] mb-2">
               ATELIER NOIRÉ / ARCHIVE DROP
             </p>
-            <h1 className="font-serif-editorial text-3xl sm:text-5xl md:text-6xl lg:text-[4.75rem] font-normal leading-[0.94] tracking-tight text-[#D6CCBA]">
-              <span className="italic font-light mr-1.5 text-4xl sm:text-6xl md:text-7xl lg:text-[5.75rem]">A</span>tracksuit.<br />
+            <h1 className="font-serif-editorial text-3xl sm:text-5xl md:text-5xl lg:text-[3.75rem] xl:text-[4.75rem] font-normal leading-[0.94] tracking-tight text-[#D6CCBA]">
+              <span className="italic font-light mr-1 text-4xl sm:text-6xl md:text-6xl lg:text-[4.5rem] xl:text-[5.75rem]">A</span>{" "}tracksuit.<br />
               <span className="italic font-light text-[#D6CCBA]/85">Taken a little</span><br />
               <span className="italic font-light text-[#D6CCBA]/85">too seriously.</span>
             </h1>
@@ -1165,7 +1201,7 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
               onTouchEnd={handleTouchEnd}
               onMouseDown={handleTouchStart}
               onMouseUp={handleTouchEnd}
-              className="relative w-full h-[36vh] sm:h-[40vh] md:h-[44vh] max-h-[460px] flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing select-none"
+              className="relative w-full h-[36vh] sm:h-[40vh] md:h-[44vh] max-h-[460px] flex items-center justify-center overflow-hidden cursor-default select-none"
             >
               {/* Realistic Ground Contact Shadow */}
               <div 

@@ -1,14 +1,21 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createOrder } from '../src/server/orders-service.js';
 
-function setCorsHeaders(res: VercelResponse): void {
+function setCorsHeaders(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 }
 
-function resolveRequestOrigin(req: VercelRequest): string {
+function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+  res.statusCode = statusCode;
+  res.end(JSON.stringify(payload));
+}
+
+function resolveRequestOrigin(
+  req: IncomingMessage & { headers: Record<string, string | string[] | undefined> }
+): string {
   const originHeader = req.headers.origin;
   if (typeof originHeader === 'string' && /^https?:\/\/[^/\s]+$/i.test(originHeader.trim())) {
     return originHeader.trim().replace(/\/+$/, '');
@@ -32,20 +39,53 @@ function resolveRequestOrigin(req: VercelRequest): string {
   return `${protocol}://${host}`;
 }
 
+async function readJsonBody(
+  req: IncomingMessage & { body?: unknown }
+): Promise<{ ok: true; data: unknown } | { ok: false }> {
+  let raw: unknown = req.body;
+  if (
+    typeof raw === 'undefined' &&
+    !req.readableEnded &&
+    typeof req[Symbol.asyncIterator] === 'function'
+  ) {
+    const buffers: Buffer[] = [];
+    for await (const chunk of req) {
+      buffers.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    raw = Buffer.concat(buffers).toString('utf8');
+  }
+  if (Buffer.isBuffer(raw)) {
+    raw = raw.toString('utf8');
+  }
+  if (typeof raw === 'string') {
+    try {
+      return { ok: true, data: raw ? JSON.parse(raw) : {} };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, data: raw };
+}
+
 export default async function handler(
-  req: VercelRequest,
-  res: VercelResponse
+  req: IncomingMessage & {
+    body?: unknown;
+    headers: Record<string, string | string[] | undefined>;
+    method?: string;
+  },
+  res: ServerResponse
 ): Promise<void> {
   setCorsHeaders(res);
 
   if (req.method === 'OPTIONS') {
-    res.status(204).end();
+    res.statusCode = 204;
+    res.end();
     return;
   }
 
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST, OPTIONS');
-    res.status(405).json({
+    sendJson(res, 405, {
       success: false,
       error: `Method ${req.method || 'UNKNOWN'} not allowed. Use POST.`,
     });
@@ -53,31 +93,24 @@ export default async function handler(
   }
 
   try {
-    let parsedBody: unknown = req.body;
-    if (Buffer.isBuffer(parsedBody)) {
-      parsedBody = parsedBody.toString('utf8');
-    }
-    if (typeof parsedBody === 'string') {
-      try {
-        parsedBody = parsedBody ? JSON.parse(parsedBody) : {};
-      } catch {
-        res.status(400).json({
-          success: false,
-          error: 'Invalid JSON request body.',
-          errors: ['Invalid JSON request body.'],
-        });
-        return;
-      }
+    const bodyResult = await readJsonBody(req);
+    if (!bodyResult.ok) {
+      sendJson(res, 400, {
+        success: false,
+        error: 'Invalid JSON request body.',
+        errors: ['Invalid JSON request body.'],
+      });
+      return;
     }
 
     const baseUrl = resolveRequestOrigin(req);
-    const result = await createOrder(parsedBody, baseUrl);
+    const result = await createOrder(bodyResult.data, baseUrl);
 
     if (!result.success || !result.order) {
       const errorList = result.errors?.length
         ? result.errors
         : [result.error || 'Order placement failed.'];
-      res.status(result.statusCode || 400).json({
+      sendJson(res, result.statusCode || 400, {
         success: false,
         error: result.error || errorList.join(' '),
         errors: errorList,
@@ -86,7 +119,7 @@ export default async function handler(
     }
 
     const order = result.order;
-    res.status(201).json({
+    sendJson(res, 201, {
       success: true,
       orderId: order.id,
       orderReference: order.orderReference,
@@ -109,7 +142,7 @@ export default async function handler(
     console.error('Unhandled checkout error in /api/orders:', err);
     const message =
       err instanceof Error ? err.message : 'Internal order placement error.';
-    res.status(500).json({
+    sendJson(res, 500, {
       success: false,
       error: message,
     });

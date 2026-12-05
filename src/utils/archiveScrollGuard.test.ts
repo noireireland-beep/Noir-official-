@@ -172,3 +172,48 @@ test('scrolling well back into Hero resets all catch flags cleanly', () => {
   assert.equal(decision.shouldCatch, false);
   assert.deepEqual(decision.nextState, INITIAL_ARCHIVE_GUARD_STATE);
 });
+
+test('moderate brisk scroll passes into #ledger and past #purchasing-box without snapping back', () => {
+  const entryDecision = evaluateArchiveScrollGuard({
+    prevY: SAMPLE_LANDMARKS.archiveStartY - 80,
+    currentY: SAMPLE_LANDMARKS.archiveStartY - 10,
+    projectedTargetY: SAMPLE_LANDMARKS.archiveStartY + 320,
+    velocityPx: 34,
+    landmarks: SAMPLE_LANDMARKS,
+    state: INITIAL_ARCHIVE_GUARD_STATE,
+  });
+
+  assert.equal(entryDecision.shouldCatch, false);
+  assert.equal(entryDecision.reason, 'none');
+
+  const pastBoxDecision = evaluateArchiveScrollGuard({
+    prevY: SAMPLE_LANDMARKS.purchasingTargetY - 50,
+    currentY: SAMPLE_LANDMARKS.purchasingTargetY + 40,
+    projectedTargetY: SAMPLE_LANDMARKS.purchasingExitY + 210,
+    velocityPx: 36,
+    landmarks: SAMPLE_LANDMARKS,
+    state: entryDecision.nextState,
+  });
+
+  assert.equal(pastBoxDecision.shouldCatch, false);
+  assert.equal(pastBoxDecision.reason, 'none');
+});
+
+test('scrolling cleanly into Fit Reference below #purchasing-box does not prematurely re-arm downward catches', () => {
+  const decision = evaluateArchiveScrollGuard({
+    prevY: SAMPLE_LANDMARKS.purchasingExitY + 350,
+    currentY: SAMPLE_LANDMARKS.purchasingExitY + 620,
+    velocityPx: 22,
+    landmarks: SAMPLE_LANDMARKS,
+    state: {
+      caughtEntry: true,
+      caughtPurchasing: true,
+      caughtReturn: false,
+    },
+  });
+
+  assert.equal(decision.shouldCatch, false);
+  assert.equal(decision.nextState.caughtEntry, true);
+  assert.equal(decision.nextState.caughtPurchasing, true);
+});
+

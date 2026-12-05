@@ -11,6 +11,8 @@ import {
   computeArchiveTargetScrollY,
   computeStoryReplayScrollY,
   computeActiveSlideFromScroll,
+  shouldShowStoryGlassBar,
+  stepPerspectiveIndex,
 } from './mobileStoryNavigation';
 
 test('getStoryChapterForProgress maps progress bounds and clamps invalid inputs', () => {
@@ -168,3 +170,20 @@ test('computeActiveSlideFromScroll identifies nearest horizontal catalogue card'
   assert.equal(computeActiveSlideFromScroll({ scrollLeft: 1260, slideOffsets: offsets }), 4);
   assert.equal(computeActiveSlideFromScroll({ scrollLeft: 200, slideOffsets: [] }), 0);
 });
+
+test('shouldShowStoryGlassBar shows glass bar during story and hides at opening/archive exit', () => {
+  assert.equal(shouldShowStoryGlassBar({ isStoryActive: false, progress: 0 }), false);
+  assert.equal(shouldShowStoryGlassBar({ isStoryActive: true, progress: 0.08 }), true);
+  assert.equal(shouldShowStoryGlassBar({ isStoryActive: true, progress: 0.95 }), true);
+  assert.equal(shouldShowStoryGlassBar({ isStoryActive: true, progress: 0.995 }), false);
+  assert.equal(shouldShowStoryGlassBar({ isStoryActive: true, progress: 1 }), false);
+});
+
+test('stepPerspectiveIndex wraps safely forward and backward across any gallery length', () => {
+  assert.equal(stepPerspectiveIndex({ currentIndex: 0, direction: 1, totalCount: 8 }), 1);
+  assert.equal(stepPerspectiveIndex({ currentIndex: 7, direction: 1, totalCount: 8 }), 0);
+  assert.equal(stepPerspectiveIndex({ currentIndex: 0, direction: -1, totalCount: 8 }), 7);
+  assert.equal(stepPerspectiveIndex({ currentIndex: 3, direction: -1, totalCount: 9 }), 2);
+  assert.equal(stepPerspectiveIndex({ currentIndex: 0, direction: 1, totalCount: 1 }), 0);
+});
+

@@ -72,6 +72,11 @@
   --color-signal: #FF0800;
 }
 
+html,
+body {
+  cursor: auto;
+}
+
 /* Custom editorial styles */
 .font-extenda {
   font-family: "Extenda", "Extenda-Hecto", Impact, sans-serif;
@@ -144,6 +149,15 @@
 
 .animate-fadeIn {
   animation: fadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes toastShrink {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
 }
 
 .no-scrollbar::-webkit-scrollbar {

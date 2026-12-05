@@ -30,18 +30,18 @@ export const INITIAL_ARCHIVE_GUARD_STATE: ArchiveGuardState = {
 };
 
 export const ARCHIVE_GUARD_THRESHOLDS = {
-  /** Lenis velocity (px/frame) or equivalent px/16ms considered a fast scroll */
-  fastVelocityPx: 26,
+  /** Lenis velocity (px/frame) or equivalent px/16ms considered a very fast scroll flick */
+  fastVelocityPx: 44,
   /** Faster downward velocity inside #ledger required to arrest a purchasing-box overshoot */
-  fastPurchasingVelocityPx: 34,
+  fastPurchasingVelocityPx: 48,
   /** Single-tick jump distance (e.g. scrollbar drag or massive wheel burst) */
-  largeJumpPx: 240,
+  largeJumpPx: 380,
   /** Entry hysteresis buffer above #ledger top */
   entryLeadPx: 40,
   /** Margin above #ledger entry at which flags reset when scrolling back into Hero */
-  heroResetBufferPx: 260,
+  heroResetBufferPx: 340,
   /** Margin below purchasing box exit before resetting downward-entry flags */
-  belowArchiveResetPx: 300,
+  belowArchiveResetPx: 800,
 } as const;
 
 export function computeArchiveLandmarks(params: {
@@ -176,8 +176,8 @@ export function evaluateArchiveScrollGuard(params: {
     prevY < landmarks.archiveStartY - ARCHIVE_GUARD_THRESHOLDS.entryLeadPx &&
     currentY >= landmarks.archiveStartY - ARCHIVE_GUARD_THRESHOLDS.entryLeadPx
   ) {
-    const projectedOvershoot = effectiveTarget > landmarks.archiveStartY + 260;
-    const directOvershoot = currentY > landmarks.archiveStartY + 140;
+    const projectedOvershoot = effectiveTarget > landmarks.archiveStartY + 560;
+    const directOvershoot = currentY > landmarks.archiveStartY + 240;
 
     if (isFastScroll || projectedOvershoot || directOvershoot) {
       nextState.caughtEntry = true;
@@ -190,7 +190,7 @@ export function evaluateArchiveScrollGuard(params: {
     }
   }
 
-  // 2. DOWNWARD: Trying to blow straight past #purchasing-box at high speed
+  // 2. DOWNWARD: Trying to blow straight past #purchasing-box at extreme speed
   const purchasingTriggerY = landmarks.purchasingTargetY - 24;
   if (
     isScrollingDown &&
@@ -199,8 +199,8 @@ export function evaluateArchiveScrollGuard(params: {
     currentY >= purchasingTriggerY
   ) {
     const blownPastBox =
-      currentY > landmarks.purchasingExitY - 40 ||
-      effectiveTarget > landmarks.purchasingExitY + 140;
+      currentY > landmarks.purchasingExitY + 120 ||
+      effectiveTarget > landmarks.purchasingExitY + 300;
 
     if (isFastPurchasingScroll || blownPastBox) {
       nextState.caughtEntry = true;
@@ -215,7 +215,7 @@ export function evaluateArchiveScrollGuard(params: {
   }
 
   // 3. UPWARD: Returning quickly from lower sections (Polaroid / Redemption / Footer)
-  //    Catch right on #purchasing-box so acquisition CTA is immediately accessible
+  //    Catch cleanly on #purchasing-box only when momentum would overshoot past it
   if (
     isScrollingUp &&
     !nextState.caughtReturn &&
@@ -223,8 +223,8 @@ export function evaluateArchiveScrollGuard(params: {
     currentY <= landmarks.purchasingExitY + 120
   ) {
     const projectedUpOvershoot =
-      Number.isFinite(projectedTargetY) && projectedTargetY < landmarks.archiveStartY - 120;
-    const directUpOvershoot = currentY < landmarks.purchasingTargetY - 100;
+      Number.isFinite(projectedTargetY) && projectedTargetY < landmarks.archiveStartY - 220;
+    const directUpOvershoot = currentY < landmarks.purchasingTargetY - 140;
 
     if (isFastScroll || projectedUpOvershoot || directUpOvershoot) {
       nextState.caughtReturn = true;

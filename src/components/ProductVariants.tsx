@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   COLORWAYS, 
   ARCHIVE_SPECS, 
@@ -7,11 +8,12 @@ import {
   ColorwayTheme, 
   recommendSize,
   FIT_MODELS,
-  FitModel
+  FitModel,
+  SIZE_SPECIFICATIONS,
 } from '../utils/archive-data';
-import { RotateCcw } from 'lucide-react';
+import { RotateCcw, ZoomIn, ZoomOut, X, Ruler, Check } from 'lucide-react';
 import { CareModalTab } from './CustomerCareModal';
-import { computeActiveSlideFromScroll } from '../utils/mobileStoryNavigation';
+import { computeActiveSlideFromScroll, stepPerspectiveIndex } from '../utils/mobileStoryNavigation';
 import {
   WishlistItem,
   loadWishlist,
@@ -27,6 +29,7 @@ interface ProductVariantsProps {
   onAddToCart: (colorway: 'carbon' | 'blue-charcoal', size: string) => void;
   onOpenCareModal?: (tab: CareModalTab) => void;
   onReplayStory?: () => void;
+  onSizeGuideOpenChange?: (open: boolean) => void;
 }
 
 export const ProductVariants: React.FC<ProductVariantsProps> = ({
@@ -35,17 +38,46 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
   onAddToCart,
   onOpenCareModal,
   onReplayStory,
+  onSizeGuideOpenChange,
 }) => {
   const sectionRef = useRef<HTMLElement>(null);
   const [selectedSize, setSelectedSize] = useState<string>('L');
   const [photoIndex, setPhotoIndex] = useState<number>(0);
   const [customChest, setCustomChest] = useState<number>(100);
   const [showSizeCalculator, setShowSizeCalculator] = useState<boolean>(false);
+  const [isSizeGuideOpen, setIsSizeGuideOpen] = useState<boolean>(false);
+  const [sizeUnit, setSizeUnit] = useState<'cm' | 'in'>('cm');
+  const [inspectedSize, setInspectedSize] = useState<'M' | 'L' | 'XL' | 'XXL'>('L');
 
   // Persistent local wishlist state for saving specific garment variants
   const [wishlist, setWishlist] = useState<WishlistItem[]>(() => loadWishlist());
   const [heartPulse, setHeartPulse] = useState<boolean>(false);
   const [showSavedPanel, setShowSavedPanel] = useState<boolean>(false);
+
+  const openSizeGuideModal = useCallback(() => {
+    const active = (['M', 'L', 'XL', 'XXL'] as const).includes(selectedSize as 'M' | 'L' | 'XL' | 'XXL')
+      ? (selectedSize as 'M' | 'L' | 'XL' | 'XXL')
+      : 'L';
+    setInspectedSize(active);
+    setIsSizeGuideOpen(true);
+  }, [selectedSize]);
+
+  useEffect(() => {
+    onSizeGuideOpenChange?.(isSizeGuideOpen);
+    if (!isSizeGuideOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsSizeGuideOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isSizeGuideOpen, onSizeGuideOpenChange]);
 
   const isCurrentWishlisted = isVariantWishlisted(wishlist, selectedColor, selectedSize);
 
@@ -83,15 +115,42 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
 
   const mobileStripRef = useRef<HTMLDivElement>(null);
   const mobileCardRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const desktopRailRef = useRef<HTMLDivElement>(null);
+  const desktopRailItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const scrollRafRef = useRef<number | null>(null);
+  const [isZoomed, setIsZoomed] = useState<boolean>(false);
+  const [zoomOrigin, setZoomOrigin] = useState<{ x: number; y: number }>({ x: 50, y: 50 });
+
+  const keepDesktopThumbnailVisible = useCallback((idx: number) => {
+    const rail = desktopRailRef.current;
+    const item = desktopRailItemRefs.current[idx];
+    if (!rail || !item) return;
+    const itemTop = item.offsetTop - rail.offsetTop;
+    const itemBottom = itemTop + item.offsetHeight;
+    if (itemTop < rail.scrollTop + 6) {
+      rail.scrollTo({ top: Math.max(0, itemTop - 6), behavior: 'smooth' });
+    } else if (itemBottom > rail.scrollTop + rail.clientHeight - 6) {
+      rail.scrollTo({ top: itemBottom - rail.clientHeight + 6, behavior: 'smooth' });
+    }
+  }, []);
 
   // Reset photo index & mobile horizontal scroll strip when colorway changes
   useEffect(() => {
     setPhotoIndex(0);
+    setIsZoomed(false);
+    setZoomOrigin({ x: 50, y: 50 });
     if (mobileStripRef.current) {
       mobileStripRef.current.scrollTo({ left: 0, behavior: 'auto' });
     }
+    if (desktopRailRef.current) {
+      desktopRailRef.current.scrollTo({ top: 0, behavior: 'auto' });
+    }
   }, [selectedColor]);
+
+  useEffect(() => {
+    setIsZoomed(false);
+    setZoomOrigin({ x: 50, y: 50 });
+  }, [photoIndex]);
 
   useEffect(() => {
     return () => {
@@ -100,6 +159,12 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
       }
     };
   }, []);
+
+  const selectDesktopPerspective = useCallback((index: number) => {
+    const bounded = Math.max(0, Math.min(photos.length - 1, index));
+    setPhotoIndex(bounded);
+    keepDesktopThumbnailVisible(bounded);
+  }, [photos.length, keepDesktopThumbnailVisible]);
 
   const scrollMobileSlideTo = useCallback((index: number) => {
     const bounded = Math.max(0, Math.min(photos.length - 1, index));
@@ -133,59 +198,39 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
 
   const handleNextPhoto = useCallback(() => {
     setPhotoIndex((prev) => {
-      const next = (prev + 1) % photos.length;
+      const next = stepPerspectiveIndex({
+        currentIndex: prev,
+        direction: 1,
+        totalCount: photos.length,
+      });
       const strip = mobileStripRef.current;
       const card = mobileCardRefs.current[next];
       if (strip && card) {
         const targetLeft = card.offsetLeft - Math.max(0, (strip.clientWidth - card.clientWidth) / 2);
         strip.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
       }
+      keepDesktopThumbnailVisible(next);
       return next;
     });
-  }, [photos.length]);
+  }, [photos.length, keepDesktopThumbnailVisible]);
 
   const handlePrevPhoto = useCallback(() => {
     setPhotoIndex((prev) => {
-      const next = (prev - 1 + photos.length) % photos.length;
+      const next = stepPerspectiveIndex({
+        currentIndex: prev,
+        direction: -1,
+        totalCount: photos.length,
+      });
       const strip = mobileStripRef.current;
       const card = mobileCardRefs.current[next];
       if (strip && card) {
         const targetLeft = card.offsetLeft - Math.max(0, (strip.clientWidth - card.clientWidth) / 2);
         strip.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
       }
+      keepDesktopThumbnailVisible(next);
       return next;
     });
-  }, [photos.length]);
-
-  // Touch and drag gesture handling for horizontal sliding between perspectives
-  const touchStartXRef = useRef<number | null>(null);
-  const touchStartYRef = useRef<number | null>(null);
-
-  const handleTouchStart = (e: React.TouchEvent | React.MouseEvent) => {
-    const clientX = 'touches' in e ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
-    const clientY = 'touches' in e ? e.touches[0].clientY : (e as React.MouseEvent).clientY;
-    touchStartXRef.current = clientX;
-    touchStartYRef.current = clientY;
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent | React.MouseEvent) => {
-    if (touchStartXRef.current === null || touchStartYRef.current === null) return;
-    const clientX = 'changedTouches' in e ? e.changedTouches[0].clientX : (e as React.MouseEvent).clientX;
-    const clientY = 'changedTouches' in e ? e.changedTouches[0].clientY : (e as React.MouseEvent).clientY;
-    
-    const diffX = clientX - touchStartXRef.current;
-    const diffY = clientY - touchStartYRef.current;
-
-    if (Math.abs(diffX) > 30 && Math.abs(diffX) > Math.abs(diffY) * 1.2) {
-      if (diffX < 0) {
-        handleNextPhoto();
-      } else {
-        handlePrevPhoto();
-      }
-    }
-    touchStartXRef.current = null;
-    touchStartYRef.current = null;
-  };
+  }, [photos.length, keepDesktopThumbnailVisible]);
 
   const handleApplyRecommendedSize = () => {
     const rec = recommendSize(customChest);
@@ -262,16 +307,16 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
 
           </div>
 
-          {/* Mobile-only Replay Storytelling Bar: sophisticatedly placed at archive entry */}
+          {/* Replay Storytelling Bar: accessible on both mobile and desktop */}
           {onReplayStory && (
-            <div className="md:hidden mt-3.5 pt-3 border-t border-[#D6CCBA]/15 flex items-center justify-between gap-3">
-              <span className="text-[10px] font-mono-archive uppercase tracking-[0.16em] text-[#D6CCBA]/70">
-                ARCHIVE INTRODUCTION
+            <div className="mt-3.5 pt-3 border-t border-[#D6CCBA]/15 flex items-center justify-between gap-3">
+              <span className="text-[10px] sm:text-[11px] font-mono-archive uppercase tracking-[0.16em] text-[#D6CCBA]/70">
+                ARCHIVE INTRODUCTION · REPLAY CINEMATIC SEQUENCE
               </span>
               <button
                 type="button"
                 onClick={onReplayStory}
-                className={`min-h-[40px] px-3.5 py-2 border font-mono-archive text-[10px] uppercase tracking-[0.18em] font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[38px] px-3.5 py-1.5 border font-mono-archive text-[10px] sm:text-[11px] uppercase tracking-[0.18em] font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   isBlue
                     ? 'border-[#8FA9C4]/65 bg-[#1B2A3A] text-[#F0F2F4] hover:bg-[#8FA9C4] hover:text-[#111820]'
                     : 'border-[#D6CCBA]/50 bg-[#232220] text-[#F5EFEB] hover:bg-[#F5EFEB] hover:text-[#161616]'
@@ -643,149 +688,364 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
         </div>
 
         {/* ═══════════════════════════════════════════════════════════════
-            DESKTOP DYNAMIC GRID & ASPECT-RATIO ADAPTIVE STAGE (>= 768px)
-            100% preserved desktop experience
+            DESKTOP INSPECT PERSPECTIVES STAGE + INDEX RAIL (>= 768px)
+            Fixed stage height prevents layout jump on #purchasing-box below;
+            stack-rendered GPU opacity crossfade eliminates decode flash.
             ═══════════════════════════════════════════════════════════════ */}
-        <div className="hidden md:block mt-10 sm:mt-14 pt-8 sm:pt-10 border-t border-[#D6CCBA]/15">
-          
-          {/* Header & Perspective Selection Tabs */}
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
+        <div
+          id="inspect-perspectives"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              handleNextPhoto();
+            } else if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              handlePrevPhoto();
+            } else if (e.key === 'Escape' && isZoomed) {
+              e.preventDefault();
+              setIsZoomed(false);
+            }
+          }}
+          aria-label={`${theme.name} perspective inspector`}
+          className="hidden md:block mt-10 sm:mt-14 pt-8 sm:pt-10 border-t border-[#D6CCBA]/15 focus:outline-none"
+        >
+          {/* Header Row */}
+          <div className="flex items-end justify-between gap-4 mb-5">
             <div>
-              <div className="flex items-center gap-2 text-[10px] sm:text-[11px] font-mono-archive tracking-[0.2em] uppercase text-[#D6CCBA]/65 mb-1.5">
-                <span 
-                  className="w-1.5 h-1.5 rounded-full"
+              <div className="flex items-center gap-2 text-[10px] sm:text-[11px] font-mono-archive tracking-[0.2em] uppercase text-[#D6CCBA]/70 mb-1.5">
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
                   style={{ backgroundColor: isBlue ? '#8FA9C4' : '#FF0800' }}
                 />
                 <span>PERSPECTIVE CALIBRATION</span>
-                <span className="text-[#D6CCBA]/30">/</span>
+                <span className="text-[#D6CCBA]/35">/</span>
                 <span style={{ color: isBlue ? '#8FA9C4' : '#D6CCBA' }} className="font-semibold">
                   {theme.name} ONLY
                 </span>
               </div>
-              <h3 className="font-serif-editorial text-2xl sm:text-3xl text-[#D6CCBA] font-light tracking-tight">
-                Adaptive Aspect Calibration
+              <h3 className="font-serif-editorial text-2xl sm:text-3xl text-[#FFFFFF] font-light tracking-tight">
+                Inspect Perspectives
               </h3>
-              <p className="font-mono-archive text-[10px] sm:text-[11px] text-[#D6CCBA]/65 tracking-wider mt-1">
-                SELECT PERSPECTIVE TO INSPECT · FRAME MORPHS UNMODIFIED PROPORTIONS
-              </p>
             </div>
 
-            {/* Dynamic Perspective Tabs with clean aspect ratio labels */}
-            <div className="flex flex-wrap items-center gap-2">
-              {photos.map((photo, idx) => (
-                <button
-                  key={photo.id}
-                  type="button"
-                  onClick={() => setPhotoIndex(idx)}
-                  className={`px-3 py-1.5 text-xs font-mono-archive uppercase tracking-wider border transition-all duration-300 cursor-pointer ${
-                    photoIndex === idx
-                      ? isBlue
-                        ? 'bg-[#8FA9C4] text-[#111820] border-[#8FA9C4] shadow-md font-bold'
-                        : 'bg-[#D6CCBA] text-[#161616] border-[#D6CCBA] shadow-md font-bold'
-                      : isBlue
-                        ? 'border-[#465462]/60 text-[#BBC6D0] hover:border-[#8FA9C4] hover:text-[#F0F2F4] bg-[#14191F]/50'
-                        : 'border-[#D6CCBA]/25 text-[#D6CCBA]/75 hover:border-[#D6CCBA] hover:text-white bg-[#161616]/50'
-                  }`}
-                >
-                  <span>{idx + 1} · {photo.aspectLabel}</span>
-                </button>
-              ))}
+            <div className="text-right shrink-0">
+              <span
+                className="text-xs font-mono-archive font-bold tracking-[0.18em] block"
+                style={{ color: isBlue ? '#A8C2DC' : '#F5EFEB' }}
+              >
+                {String(photoIndex + 1).padStart(2, '0')} / {String(photos.length).padStart(2, '0')} PERSPECTIVES
+              </span>
+              <span className="text-[10px] font-mono-archive uppercase tracking-[0.16em] text-[#D6CCBA]/60">
+                CLICK THUMBNAIL · ARROWS ← → · CLICK PHOTO TO ZOOM
+              </span>
             </div>
           </div>
 
-          {/* Fluid Morphing Dynamic Animated Frame (No Blur) */}
-          <div 
-            className="mx-auto transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]"
-            style={{
-              maxWidth: currentPhoto.maxWidth,
-              width: '100%',
-            }}
-          >
-            <div 
-              onTouchStart={handleTouchStart}
-              onTouchEnd={handleTouchEnd}
-              onMouseDown={handleTouchStart}
-              onMouseUp={handleTouchEnd}
-              className="relative w-full overflow-hidden border shadow-2xl transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] group cursor-grab active:cursor-grabbing select-none"
-              style={{
-                aspectRatio: currentPhoto.aspectRatio,
-                maxHeight: '66vh',
-                backgroundColor: isBlue ? '#101419' : '#141414',
-                borderColor: isBlue ? '#465462' : 'rgba(214, 204, 186, 0.25)',
-              }}
-            >
-              {/* Subtle background ambient lighting */}
-              <div 
-                className="absolute inset-0 pointer-events-none opacity-40 transition-opacity duration-500"
-                style={{
-                  background: isBlue
-                    ? 'radial-gradient(ellipse 80% 65% at 50% 50%, #263443 0%, #101419 100%)'
-                    : 'radial-gradient(ellipse 80% 65% at 50% 50%, #2B2A28 0%, #141414 100%)',
+          {/* 12-Column Primary Stage + Thumbnail Index Rail */}
+          <div className="grid grid-cols-12 gap-5 items-stretch">
+            {/* LEFT: Primary Non-Jumping Studio Stage */}
+            <div className="col-span-8 lg:col-span-8 xl:col-span-9 flex flex-col">
+              <div
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+                  const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+                  setZoomOrigin({ x, y });
+                  setIsZoomed((prev) => !prev);
                 }}
-              />
-              <div className="plate-grain absolute inset-0 pointer-events-none opacity-20" />
+                onMouseMove={(e) => {
+                  if (!isZoomed) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+                  const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+                  setZoomOrigin({ x, y });
+                }}
+                onMouseLeave={() => {
+                  if (isZoomed) setIsZoomed(false);
+                }}
+                className={`relative w-full h-[440px] lg:h-[510px] overflow-hidden border shadow-2xl group select-none ${
+                  isZoomed ? 'cursor-zoom-out' : 'cursor-zoom-in'
+                }`}
+                style={{
+                  backgroundColor: isBlue ? '#101419' : '#121212',
+                  borderColor: isBlue ? '#465462' : 'rgba(214, 204, 186, 0.28)',
+                }}
+              >
+                {/* Deeper Ambient Backdrop */}
+                <div
+                  className="absolute inset-0 pointer-events-none opacity-45"
+                  style={{
+                    background: isBlue
+                      ? 'radial-gradient(ellipse 80% 65% at 50% 50%, #263443 0%, #101419 100%)'
+                      : 'radial-gradient(ellipse 80% 65% at 50% 50%, #2B2A28 0%, #121212 100%)',
+                  }}
+                />
+                <div className="plate-grain absolute inset-0 pointer-events-none opacity-20" />
 
-              {/* The Garment Photo: 100% uncropped with object-contain */}
-              <img 
-                key={`${selectedColor}-${currentPhoto.id}`}
-                src={currentPhoto.src}
-                alt={`Atelier NOIRÉ ${theme.name} — ${currentPhoto.title} (${currentPhoto.notes})`}
-                className="relative z-10 w-full h-full object-contain p-3 sm:p-5 transition-transform duration-700 ease-out group-hover:scale-[1.015]"
-                loading="eager"
-              />
+                {/* Stack-rendered garment plates: pure GPU opacity/transform crossfade with zero remount */}
+                {photos.map((photo, idx) => {
+                  const isActive = idx === photoIndex;
+                  return (
+                    <div
+                      key={`${selectedColor}-${photo.id}`}
+                      aria-hidden={!isActive}
+                      className={`absolute inset-0 z-10 flex items-center justify-center p-4 lg:p-6 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                        isActive
+                          ? 'opacity-100 scale-100 pointer-events-auto'
+                          : 'opacity-0 scale-[0.985] pointer-events-none'
+                      }`}
+                    >
+                      <img
+                        src={photo.src}
+                        alt={`Atelier NOIRÉ ${theme.name} — ${photo.title} (${photo.notes})`}
+                        className="w-full h-full object-contain drop-shadow-[0_18px_36px_rgba(0,0,0,0.85)] transition-transform duration-200 ease-out"
+                        style={
+                          isActive && isZoomed
+                            ? {
+                                transform: 'scale(1.85)',
+                                transformOrigin: `${zoomOrigin.x}% ${zoomOrigin.y}%`,
+                              }
+                            : undefined
+                        }
+                        loading="eager"
+                        decoding="async"
+                        draggable={false}
+                      />
+                    </div>
+                  );
+                })}
 
-              {/* Floating Aspect Ratio Badge (top-left) */}
-              <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-2">
-                <span className="px-2.5 py-1 bg-black/80 border border-[#D6CCBA]/25 text-[9px] sm:text-[10px] font-mono-archive uppercase tracking-[0.2em] text-[#D6CCBA]">
-                  RATIO: {currentPhoto.aspectRatio} · {currentPhoto.aspectLabel}
-                </span>
+                {/* Top-Left Plate Spec Badge */}
+                <div className="absolute top-3 left-3 z-20 pointer-events-none">
+                  <span
+                    className="px-2.5 py-1 border text-[10px] font-mono-archive uppercase tracking-[0.2em] inline-block"
+                    style={{
+                      backgroundColor: isBlue ? 'rgba(16, 20, 25, 0.86)' : 'rgba(14, 14, 14, 0.86)',
+                      borderColor: isBlue ? 'rgba(143, 169, 196, 0.35)' : 'rgba(214, 204, 186, 0.28)',
+                      color: isBlue ? '#F0F2F4' : '#F5EFEB',
+                    }}
+                  >
+                    PLATE {String(photoIndex + 1).padStart(2, '0')} · {currentPhoto.aspectLabel} ({currentPhoto.aspectRatio})
+                  </span>
+                </div>
+
+                {/* Top-Right Detail Zoom Toggle */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setZoomOrigin({ x: 50, y: 50 });
+                    setIsZoomed((prev) => !prev);
+                  }}
+                  aria-label={isZoomed ? 'Reset garment zoom' : 'Zoom garment detail'}
+                  className={`absolute top-3 right-3 z-20 min-h-[34px] px-3 py-1.5 border font-mono-archive text-[10px] uppercase tracking-[0.16em] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    isZoomed
+                      ? isBlue
+                        ? 'bg-[#8FA9C4] border-[#8FA9C4] text-[#111820]'
+                        : 'bg-[#F5EFEB] border-[#F5EFEB] text-[#161616]'
+                      : isBlue
+                        ? 'bg-[#101419]/85 border-[#8FA9C4]/45 text-[#F0F2F4] hover:bg-[#1B2A3A] hover:border-[#8FA9C4]'
+                        : 'bg-[#121212]/85 border-[#D6CCBA]/35 text-[#F5EFEB] hover:bg-[#2B2A28] hover:border-[#D6CCBA]'
+                  }`}
+                >
+                  {isZoomed ? (
+                    <>
+                      <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Reset Zoom</span>
+                    </>
+                  ) : (
+                    <>
+                      <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Zoom Detail</span>
+                    </>
+                  )}
+                </button>
+
+                {/* Crisp Edge Navigation Arrows */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlePrevPhoto();
+                  }}
+                  aria-label="Previous perspective"
+                  className={`absolute left-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 flex items-center justify-center border font-mono-archive text-base font-semibold transition-colors cursor-pointer ${
+                    isBlue
+                      ? 'bg-[#101419]/88 border-[#8FA9C4]/45 text-[#F0F2F4] hover:bg-[#8FA9C4] hover:text-[#111820]'
+                      : 'bg-[#121212]/88 border-[#D6CCBA]/35 text-[#F5EFEB] hover:bg-[#F5EFEB] hover:text-[#161616]'
+                  }`}
+                >
+                  ←
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleNextPhoto();
+                  }}
+                  aria-label="Next perspective"
+                  className={`absolute right-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 flex items-center justify-center border font-mono-archive text-base font-semibold transition-colors cursor-pointer ${
+                    isBlue
+                      ? 'bg-[#101419]/88 border-[#8FA9C4]/45 text-[#F0F2F4] hover:bg-[#8FA9C4] hover:text-[#111820]'
+                      : 'bg-[#121212]/88 border-[#D6CCBA]/35 text-[#F5EFEB] hover:bg-[#F5EFEB] hover:text-[#161616]'
+                  }`}
+                >
+                  →
+                </button>
               </div>
 
-              {/* Navigation arrows */}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handlePrevPhoto();
+              {/* Fixed-Height Archival Caption Plinth (prevents vertical shift on #purchasing-box) */}
+              <div
+                className="mt-3 px-4 py-3 border flex items-center justify-between gap-4 min-h-[78px]"
+                style={{
+                  backgroundColor: isBlue ? '#111820' : '#0E0E0E',
+                  borderColor: isBlue ? 'rgba(70, 84, 98, 0.55)' : 'rgba(214, 204, 186, 0.2)',
                 }}
-                aria-label="Previous perspective"
-                className="absolute left-2.5 sm:left-4 top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center bg-black/80 hover:bg-black border border-[#D6CCBA]/30 hover:border-[#D6CCBA] text-[#D6CCBA] text-sm transition-all cursor-pointer opacity-75 group-hover:opacity-100"
               >
-                ←
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleNextPhoto();
-                }}
-                aria-label="Next perspective"
-                className="absolute right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center bg-black/80 hover:bg-black border border-[#D6CCBA]/30 hover:border-[#D6CCBA] text-[#D6CCBA] text-sm transition-all cursor-pointer opacity-75 group-hover:opacity-100"
-              >
-                →
-              </button>
+                <div className="min-w-0">
+                  <span
+                    className="text-xs sm:text-sm font-mono-archive uppercase tracking-[0.2em] font-bold block truncate"
+                    style={{ color: isBlue ? '#A8C2DC' : '#F5EFEB' }}
+                  >
+                    {currentPhoto.title}
+                  </span>
+                  <p
+                    className="text-xs sm:text-sm font-sans leading-snug mt-1 line-clamp-2"
+                    style={{ color: isBlue ? '#D5DEE7' : '#D6CCBA' }}
+                  >
+                    {currentPhoto.notes}
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <span className="text-[11px] font-mono-archive uppercase tracking-[0.18em] text-[#D6CCBA]/75 block whitespace-nowrap">
+                    {photoIndex + 1} OF {photos.length}
+                  </span>
+                </div>
+              </div>
             </div>
 
-            {/* ═══════════════════════════════════════════════════════════════
-                DEDICATED TITLE BOX
-                The title ONLY appears here, exactly as provided by user prompt!
-                ═══════════════════════════════════════════════════════════════ */}
-            <div className="mt-3 px-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-left border-t border-[#D6CCBA]/15 pt-3">
-              <div>
-                <span 
-                  className="text-xs sm:text-sm font-mono-archive uppercase tracking-[0.22em] font-semibold block" 
-                  style={{ color: isBlue ? '#8FA9C4' : '#D6CCBA' }}
-                >
-                  {currentPhoto.title}
-                </span>
-                <p className="text-xs sm:text-sm font-sans leading-relaxed text-[#F0F2F4] sm:text-[#D6CCBA] font-normal mt-1 max-w-2xl">
-                  {currentPhoto.notes}
-                </p>
+            {/* RIGHT: Scrollable Thumbnail Perspective Rail matching stage height */}
+            <div className="col-span-4 lg:col-span-4 xl:col-span-3 flex flex-col">
+              <div
+                ref={desktopRailRef}
+                role="listbox"
+                aria-label="Select perspective thumbnail"
+                className="h-[440px] lg:h-[510px] overflow-y-auto pr-1.5 space-y-2 no-scrollbar"
+              >
+                {photos.map((photo, idx) => {
+                  const isSelected = idx === photoIndex;
+                  return (
+                    <button
+                      key={`rail-${selectedColor}-${photo.id}`}
+                      ref={(el) => {
+                        desktopRailItemRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onClick={() => selectDesktopPerspective(idx)}
+                      className={`w-full text-left p-2.5 border transition-colors duration-200 flex items-center gap-3 cursor-pointer ${
+                        isBlue
+                          ? isSelected
+                            ? 'bg-[#1B2A3A] border-[#8FA9C4] text-[#F0F2F4]'
+                            : 'bg-[#111820] border-[#465462]/55 text-[#BBC6D0] hover:border-[#8FA9C4]/70 hover:bg-[#16212E]'
+                          : isSelected
+                            ? 'bg-[#2B2A28] border-[#F5EFEB] text-[#FFFFFF]'
+                            : 'bg-[#101010] border-[#D6CCBA]/20 text-[#D6CCBA]/80 hover:border-[#D6CCBA]/55 hover:bg-[#1B1A19]'
+                      }`}
+                    >
+                      <div
+                        className="w-14 h-14 shrink-0 border overflow-hidden flex items-center justify-center p-1"
+                        style={{
+                          backgroundColor: isBlue ? '#101419' : '#0A0A0A',
+                          borderColor: isSelected
+                            ? isBlue
+                              ? '#8FA9C4'
+                              : '#D6CCBA'
+                            : 'rgba(214, 204, 186, 0.16)',
+                        }}
+                      >
+                        <img
+                          src={photo.src}
+                          alt=""
+                          aria-hidden="true"
+                          className="w-full h-full object-contain"
+                          loading="eager"
+                          decoding="async"
+                          draggable={false}
+                        />
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2 mb-0.5">
+                          <span
+                            className="text-[10px] font-mono-archive font-bold uppercase tracking-[0.18em]"
+                            style={{
+                              color: isSelected
+                                ? isBlue
+                                  ? '#A8C2DC'
+                                  : '#F5EFEB'
+                                : isBlue
+                                  ? '#8FA9C4'
+                                  : 'rgba(214, 204, 186, 0.65)',
+                            }}
+                          >
+                            {String(idx + 1).padStart(2, '0')} · {photo.aspectLabel}
+                          </span>
+                          {isSelected && (
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: isBlue ? '#A8C2DC' : '#FF0800' }}
+                            />
+                          )}
+                        </div>
+                        <span className="block text-[11px] font-mono-archive uppercase tracking-[0.12em] font-semibold leading-snug line-clamp-2">
+                          {photo.title}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
-              <div className="text-right shrink-0">
-                <span className="text-[10px] sm:text-xs font-mono-archive uppercase tracking-widest text-[#D6CCBA]/75">
-                  {photoIndex + 1} OF {photos.length} PERSPECTIVES
+
+              {/* Quick Step Footer matching caption height */}
+              <div
+                className="mt-3 px-3 py-3 border flex items-center justify-between gap-2 min-h-[78px]"
+                style={{
+                  backgroundColor: isBlue ? '#111820' : '#0E0E0E',
+                  borderColor: isBlue ? 'rgba(70, 84, 98, 0.55)' : 'rgba(214, 204, 186, 0.2)',
+                }}
+              >
+                <span className="text-[10px] font-mono-archive uppercase tracking-[0.16em] text-[#D6CCBA]/75">
+                  PLATE NAVIGATION
                 </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handlePrevPhoto}
+                    aria-label="Previous perspective button"
+                    className={`w-10 h-10 flex items-center justify-center border font-mono-archive text-sm font-bold transition-colors cursor-pointer ${
+                      isBlue
+                        ? 'bg-[#1B2A3A] border-[#8FA9C4] text-[#F0F2F4] hover:bg-[#8FA9C4] hover:text-[#111820]'
+                        : 'bg-[#1A1918] border-[#D6CCBA]/55 text-[#F5EFEB] hover:bg-[#F5EFEB] hover:text-[#161616]'
+                    }`}
+                  >
+                    ←
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNextPhoto}
+                    aria-label="Next perspective button"
+                    className={`w-10 h-10 flex items-center justify-center border font-mono-archive text-sm font-bold transition-colors cursor-pointer ${
+                      isBlue
+                        ? 'bg-[#A8C2DC] border-[#A8C2DC] text-[#111820] hover:bg-[#F0F2F4]'
+                        : 'bg-[#F5EFEB] border-[#F5EFEB] text-[#161616] hover:bg-[#FFFFFF]'
+                    }`}
+                  >
+                    →
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -809,30 +1069,31 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
                 
                 {/* Sizing Controls */}
                 <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6">
-                  <div className="flex items-center justify-between sm:justify-start gap-4">
+                  <div className="flex flex-wrap items-center justify-between sm:justify-start gap-x-4 gap-y-1.5">
                     <span 
-                      className="text-xs font-mono-archive uppercase tracking-[0.2em] font-bold"
+                      className="text-xs font-mono-archive uppercase tracking-[0.2em] font-bold whitespace-nowrap"
                       style={{ color: isBlue ? '#FFFFFF' : '#161616' }}
                     >
                       SELECT SIZE
                     </span>
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2.5 sm:gap-3 whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => onOpenCareModal ? onOpenCareModal('sizing') : (window.location.hash = '#sizing')}
-                        className="text-[11px] font-mono-archive underline underline-offset-4 cursor-pointer transition-colors font-bold"
+                        onClick={openSizeGuideModal}
+                        className="text-[11px] font-mono-archive underline underline-offset-4 cursor-pointer transition-colors font-bold inline-flex items-center gap-1 whitespace-nowrap"
                         style={{ color: isBlue ? '#8FA9C4' : '#161616' }}
                       >
-                        SIZE CHART
+                        <Ruler className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span>SIZE GUIDE</span>
                       </button>
                       <span className="opacity-40">&middot;</span>
                       <button
                         type="button"
                         onClick={() => setShowSizeCalculator(!showSizeCalculator)}
-                        className="text-[11px] font-mono-archive underline underline-offset-4 cursor-pointer transition-colors font-bold"
+                        className="text-[11px] font-mono-archive underline underline-offset-4 cursor-pointer transition-colors font-bold whitespace-nowrap"
                         style={{ color: isBlue ? '#8FA9C4' : '#161616' }}
                       >
-                        {showSizeCalculator ? '✕ CLOSE CALCULATOR' : 'CALCULATOR'}
+                        {showSizeCalculator ? '✕ CLOSE' : 'CALCULATOR'}
                       </button>
                     </div>
                   </div>
@@ -1016,24 +1277,71 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 w-full">
-                    {wishlist.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowSavedPanel((prev) => !prev)}
-                        aria-expanded={showSavedPanel}
-                        className="text-[10px] font-mono-archive uppercase tracking-[0.18em] font-bold underline underline-offset-4 cursor-pointer transition-opacity hover:opacity-80"
-                        style={{ color: isBlue ? '#8FA9C4' : '#FF0800' }}
-                      >
-                        {showSavedPanel ? 'Hide Saved' : `Saved Variants (${wishlist.length})`}
-                      </button>
-                    )}
-                    <p 
-                      className="text-[10px] sm:text-[11px] font-mono-archive tracking-[0.16em] uppercase text-center sm:text-right font-semibold"
-                      style={{ color: isBlue ? '#8FA9C4' : '#161616' }}
+                  <div className="flex flex-col items-stretch sm:items-end gap-2 w-full mt-1">
+                    {/* Supported Express & Card Payment Options (Strict Architectural Grid) */}
+                    <div
+                      aria-label="Accepted payment methods"
+                      className="grid grid-cols-4 gap-2 w-full sm:w-[344px]"
                     >
-                      Card / Apple Pay / Google Pay or optional COD · Free Irish courier
-                    </p>
+                      {[
+                        {
+                          id: 'card-pay',
+                          src: '/assets/payments/card-pay.png',
+                          alt: 'Visa and Mastercard card payments accepted',
+                        },
+                        {
+                          id: 'apple-pay',
+                          src: '/assets/payments/apple-pay.png',
+                          alt: 'Apple Pay express checkout supported',
+                        },
+                        {
+                          id: 'google-pay',
+                          src: '/assets/payments/google-pay.png',
+                          alt: 'Google Pay express checkout supported',
+                        },
+                        {
+                          id: 'revolut-pay',
+                          src: '/assets/payments/revolut-pay.png',
+                          alt: 'Revolut Instant Pay accepted',
+                        },
+                      ].map((method) => (
+                        <div
+                          key={method.id}
+                          className="aspect-[35/12] overflow-hidden border bg-[#141416] flex items-center justify-center shadow-sm"
+                          style={{
+                            borderColor: isBlue ? 'rgba(143, 169, 196, 0.42)' : 'rgba(22, 22, 22, 0.25)',
+                          }}
+                        >
+                          <img
+                            src={method.src}
+                            alt={method.alt}
+                            className="w-full h-full object-contain select-none"
+                            loading="eager"
+                            draggable={false}
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 w-full">
+                      {wishlist.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowSavedPanel((prev) => !prev)}
+                          aria-expanded={showSavedPanel}
+                          className="text-[10px] font-mono-archive uppercase tracking-[0.18em] font-bold underline underline-offset-4 cursor-pointer transition-opacity hover:opacity-80"
+                          style={{ color: isBlue ? '#8FA9C4' : '#FF0800' }}
+                        >
+                          {showSavedPanel ? 'Hide Saved' : `Saved Variants (${wishlist.length})`}
+                        </button>
+                      )}
+                      <p
+                        className="text-[10px] font-mono-archive tracking-[0.14em] uppercase text-center sm:text-right font-semibold opacity-85"
+                        style={{ color: isBlue ? '#BBC6D0' : '#2B2A28' }}
+                      >
+                        Optional COD · Free 24–48h Irish courier
+                      </p>
+                    </div>
                   </div>
 
                   {/* Trust & Fulfillment Badge Row near Acquire CTA */}
@@ -1295,7 +1603,7 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => onOpenCareModal ? onOpenCareModal('sizing') : (window.location.hash = '#sizing')}
+                onClick={openSizeGuideModal}
                 className="px-3.5 py-1.5 border border-[#D6CCBA]/30 hover:border-[#D6CCBA] hover:bg-[#D6CCBA] hover:text-[#161616] text-[#D6CCBA] uppercase tracking-wider text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
               >
                 Size Guide Table →
@@ -1406,13 +1714,23 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
                 />
                 <div className="plate-grain absolute inset-0 pointer-events-none opacity-20" />
 
-                <img 
-                  key={currentFitModel.image}
-                  src={currentFitModel.image} 
-                  alt={`${currentFitModel.label} fit — ${currentFitModel.heightImperial} (${currentFitModel.heightCm} cm), ${currentFitModel.weightKg} kg wearing size ${currentFitModel.sizeWorn}`}
-                  className="relative z-10 w-full h-full object-contain object-center filter contrast-[1.02] transition-opacity duration-500"
-                  loading="lazy"
-                />
+                {(['male', 'female'] as const).map((gender) => {
+                  const model = FIT_MODELS[gender];
+                  const isActiveModel = activeGender === gender;
+                  return (
+                    <img
+                      key={gender}
+                      src={model.image}
+                      alt={`${model.label} fit — ${model.heightImperial} (${model.heightCm} cm), ${model.weightKg} kg wearing size ${model.sizeWorn}`}
+                      aria-hidden={!isActiveModel}
+                      className={`absolute inset-0 z-10 w-full h-full object-contain object-center p-2 sm:p-3 filter contrast-[1.02] transition-opacity duration-300 ease-out ${
+                        isActiveModel ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                      }`}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  );
+                })}
               </div>
             </div>
 
@@ -1509,6 +1827,533 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
         </div>
 
       </div>
+
+      {/* ═══════════════════════════════════════════════════════════════
+          SIZE COMPARISON & VISUAL FIT GUIDE MODAL (M / L / XL / XXL)
+          Portaled into document.body above #noire-header (z-1000) & below CartDrawer (z-2000)
+          ═══════════════════════════════════════════════════════════════ */}
+      {isSizeGuideOpen && typeof document !== 'undefined' && createPortal((() => {
+        const compareSizes = ['M', 'L', 'XL', 'XXL'] as const;
+        const activeSpec = SIZE_SPECIFICATIONS[inspectedSize];
+        const formatVal = (cm: number) =>
+          sizeUnit === 'cm' ? `${cm} cm` : `${(cm / 2.54).toFixed(1)} in`;
+        const formatChestRange = (sizeKey: (typeof compareSizes)[number], compact = false) => {
+          const ranges: Record<(typeof compareSizes)[number], { cm: string; cmCompact: string; in: string; inCompact: string }> = {
+            M: { cm: '95 – 100 cm', cmCompact: '95–100', in: '37.5 – 39.5 in', inCompact: '37.5–39.5"' },
+            L: { cm: '101 – 106 cm', cmCompact: '101–106', in: '40.0 – 42.0 in', inCompact: '40–42"' },
+            XL: { cm: '107 – 114 cm', cmCompact: '107–114', in: '42.0 – 45.0 in', inCompact: '42–45"' },
+            XXL: { cm: '115 – 124 cm', cmCompact: '115–124', in: '45.0 – 49.0 in', inCompact: '45–49"' },
+          };
+          return compact
+            ? ranges[sizeKey][sizeUnit === 'cm' ? 'cmCompact' : 'inCompact']
+            : ranges[sizeKey][sizeUnit];
+        };
+        const fitSummary: Record<(typeof compareSizes)[number], { tag: string; note: string }> = {
+          M: { tag: 'Tailored', note: '5\'4"–5\'8" · Studio female model wears M' },
+          L: { tag: 'Signature', note: '5\'9"–6\'0" · Studio male model wears L' },
+          XL: { tag: 'Extended', note: '6\'0"–6\'2" · Broad shoulders & torso' },
+          XXL: { tag: 'Full Volume', note: '6\'2"–6\'4" · Generous oversized silhouette' },
+        };
+
+        // Subtle SVG scale delta so garment vectors visibly step up across M -> XXL
+        const delta = ({ M: 0, L: 2.5, XL: 5, XXL: 7.5 })[inspectedSize];
+        const hLeft = 52 - delta * 0.6;
+        const hRight = 124 + delta * 0.6;
+        const hBottom = 166 + delta * 0.8;
+        const sLeft = 45 - delta * 0.7;
+        const sRight = 131 + delta * 0.7;
+        const tLeft = 214 - delta * 0.4;
+        const tRight = 286 + delta * 0.4;
+        const tBottom = 172 + delta * 0.8;
+
+        const accentStroke = isBlue ? '#A8C2DC' : '#FF0800';
+        const calloutFill = isBlue ? '#8FA9C4' : '#FF0800';
+        const calloutText = isBlue ? '#111820' : '#FFFFFF';
+        const secFill = isBlue ? '#1A2736' : '#161616';
+        const secStroke = isBlue ? '#8FA9C4' : '#F5EFEB';
+        const secText = isBlue ? '#F0F2F4' : '#F5EFEB';
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="size-guide-modal-title"
+            data-lenis-prevent="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setIsSizeGuideOpen(false);
+            }}
+            className="fixed inset-0 z-[1500] bg-black/82 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto overscroll-contain"
+          >
+            <div
+              className="relative w-full max-w-5xl border shadow-2xl overflow-hidden flex flex-col max-h-[94dvh]"
+              style={{
+                backgroundColor: isBlue ? '#121922' : '#151514',
+                borderColor: isBlue ? '#8FA9C4' : 'rgba(214, 204, 186, 0.35)',
+                color: isBlue ? '#F0F2F4' : '#F5EFEB',
+              }}
+            >
+              {/* Modal Header */}
+              <div
+                className="px-4 sm:px-6 py-3 border-b flex items-center justify-between gap-3 shrink-0"
+                style={{
+                  backgroundColor: isBlue ? '#182330' : '#1B1A18',
+                  borderColor: isBlue ? 'rgba(143, 169, 196, 0.25)' : 'rgba(214, 204, 186, 0.16)',
+                }}
+              >
+                <div className="min-w-0">
+                  <span
+                    className="text-[10px] font-mono-archive uppercase tracking-[0.2em] font-semibold block truncate"
+                    style={{ color: isBlue ? '#8FA9C4' : '#D6CCBA' }}
+                  >
+                    ARCHIVE DROP 01 · M – XXL COMPARISON
+                  </span>
+                  <h3
+                    id="size-guide-modal-title"
+                    className="font-serif-editorial text-lg sm:text-2xl tracking-tight text-white leading-tight mt-0.5 truncate"
+                  >
+                    Size Comparison &amp; Visual Fit Guide
+                  </h3>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <div
+                    role="group"
+                    aria-label="Measurement unit"
+                    className="flex border p-0.5"
+                    style={{
+                      backgroundColor: isBlue ? '#10161E' : '#111110',
+                      borderColor: isBlue ? '#465462' : 'rgba(214, 204, 186, 0.28)',
+                    }}
+                  >
+                    {(['cm', 'in'] as const).map((unitOption) => {
+                      const activeUnit = sizeUnit === unitOption;
+                      return (
+                        <button
+                          key={unitOption}
+                          type="button"
+                          onClick={() => setSizeUnit(unitOption)}
+                          className={`px-2 sm:px-2.5 py-1 text-[10px] font-mono-archive uppercase tracking-wider font-bold cursor-pointer transition-colors ${
+                            activeUnit
+                              ? isBlue
+                                ? 'bg-[#8FA9C4] text-[#111820]'
+                                : 'bg-[#F5EFEB] text-[#161616]'
+                              : 'text-[#D6CCBA]/70 hover:text-white'
+                          }`}
+                        >
+                          {unitOption}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsSizeGuideOpen(false)}
+                    aria-label="Close size guide modal"
+                    className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center border transition-colors cursor-pointer hover:bg-white hover:text-[#161616]"
+                    style={{
+                      borderColor: isBlue ? 'rgba(143, 169, 196, 0.35)' : 'rgba(214, 204, 186, 0.28)',
+                    }}
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Modal Body (Scrollable on constrained viewports, fits comfortably inside 1440x900 desktop) */}
+              <div
+                data-lenis-prevent="true"
+                onWheel={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                className="p-3 sm:p-4 overflow-y-auto overscroll-contain space-y-3"
+              >
+                {/* Interactive 4-Size Selector Cards (M / L / XL / XXL) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {compareSizes.map((sz) => {
+                    const spec = SIZE_SPECIFICATIONS[sz];
+                    const isInspected = inspectedSize === sz;
+                    const isSelected = selectedSize === sz;
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setInspectedSize(sz)}
+                        aria-pressed={isInspected}
+                        className={`text-left p-2 sm:p-2.5 border transition-all cursor-pointer relative ${
+                          isInspected
+                            ? isBlue
+                              ? 'bg-[#1F3145] border-[#8FA9C4] ring-1 ring-[#8FA9C4]'
+                              : 'bg-[#262421] border-[#F5EFEB] ring-1 ring-[#F5EFEB]'
+                            : isBlue
+                              ? 'bg-[#16202B] border-[#465462]/60 hover:border-[#8FA9C4]/70'
+                              : 'bg-[#1A1918] border-[#D6CCBA]/20 hover:border-[#D6CCBA]/55'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5 mb-0.5">
+                          <span className="font-mono-archive text-xs sm:text-sm font-extrabold tracking-wider">
+                            SIZE {sz}
+                          </span>
+                          {isSelected && (
+                            <span
+                              className="text-[9px] font-mono-archive uppercase px-1.5 py-0.5 font-bold shrink-0"
+                              style={{
+                                backgroundColor: isBlue ? '#8FA9C4' : '#F5EFEB',
+                                color: isBlue ? '#111820' : '#161616',
+                              }}
+                            >
+                              ACTIVE
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className="text-[10px] font-mono-archive uppercase tracking-wider font-semibold"
+                          style={{ color: isBlue ? '#A8C2DC' : '#D6CCBA' }}
+                        >
+                          {fitSummary[sz].tag}
+                        </p>
+                        <p className="text-[10.5px] sm:text-[11px] font-mono-archive tabular-nums text-[#D6CCBA]/85 mt-0.5 leading-snug">
+                          Chest {formatVal(spec.hoodieChestPitToPitCm)} · Waist {formatVal(spec.trouserWaistRelaxedCm)}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Visual Architectural Blueprint + Proportional Step-Up Scale Side-by-Side */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+                  {/* Technical Garment Schematic with complete A–F Dimension Markers */}
+                  <div
+                    className="lg:col-span-6 border p-3 flex flex-col justify-between"
+                    style={{
+                      backgroundColor: isBlue ? '#0F151C' : '#10100F',
+                      borderColor: isBlue ? 'rgba(70, 84, 98, 0.5)' : 'rgba(214, 204, 186, 0.2)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between text-[10px] font-mono-archive uppercase tracking-[0.18em] mb-1">
+                      <span style={{ color: isBlue ? '#8FA9C4' : '#D6CCBA' }}>
+                        GARMENT SCHEMATIC · SIZE {inspectedSize}
+                      </span>
+                      <span className="tabular-nums opacity-75">SPECIMEN A–F</span>
+                    </div>
+
+                    <svg
+                      viewBox="0 0 340 202"
+                      className="w-full h-28 sm:h-32"
+                      role="img"
+                      aria-label={`Technical dimension schematic A through F for Atelier NOIRE Size ${inspectedSize}`}
+                    >
+                      {/* Hoodie Silhouette */}
+                      <g stroke={isBlue ? '#8FA9C4' : '#D6CCBA'} strokeWidth="1.5" fill="none">
+                        <path d="M68 40 C68 18, 108 18, 108 40" />
+                        <path d="M74 40 C74 25, 102 25, 102 40" strokeOpacity="0.55" />
+                        <path
+                          d={`M68 40 L${sLeft} 48 L${20 - delta * 0.4} 110 L${34 - delta * 0.4} 116 L${hLeft} 70 L${hLeft} ${hBottom} L${hRight} ${hBottom} L${hRight} 70 L${142 + delta * 0.4} 116 L${156 + delta * 0.4} 110 L${sRight} 48 L108 40 Z`}
+                        />
+                        <line x1={hLeft} y1={hBottom - 10} x2={hRight} y2={hBottom - 10} strokeOpacity="0.45" />
+                        {/* C: Shoulder Drop Line */}
+                        <line x1={sLeft} y1="48" x2={sRight} y2="48" stroke={accentStroke} strokeWidth="1.15" strokeDasharray="3 2" />
+                        {/* A: Chest Pit-to-Pit Line */}
+                        <line x1={hLeft + 1} y1="88" x2={hRight - 1} y2="88" stroke={accentStroke} strokeWidth="1.15" strokeDasharray="3 2" />
+                        {/* B: Body Length Line */}
+                        <line x1="88" y1="41" x2="88" y2={hBottom - 1} stroke={accentStroke} strokeWidth="1.15" strokeDasharray="3 2" />
+                        {/* D: Sleeve Length Line */}
+                        <line x1={sLeft - 7} y1="46" x2={14 - delta * 0.4} y2="108" stroke={accentStroke} strokeWidth="1.15" strokeDasharray="3 2" />
+                      </g>
+
+                      {/* Hoodie Callout Badges A, B, C, D */}
+                      <circle cx="88" cy="48" r="7.5" fill={secFill} stroke={secStroke} strokeWidth="1" />
+                      <text x="88" y="51.2" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={secText}>C</text>
+
+                      <circle cx="88" cy="88" r="7.5" fill={calloutFill} />
+                      <text x="88" y="91.2" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={calloutText}>A</text>
+
+                      <circle cx="88" cy="134" r="7.5" fill={secFill} stroke={secStroke} strokeWidth="1" />
+                      <text x="88" y="137.2" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={secText}>B</text>
+
+                      <circle cx={26 - delta * 0.5} cy="77" r="7.5" fill={secFill} stroke={secStroke} strokeWidth="1" />
+                      <text x={26 - delta * 0.5} y="80.2" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={secText}>D</text>
+
+                      <text x="88" y="194" textAnchor="middle" fontSize="9.2" fill="#D6CCBA" opacity="0.82" fontFamily="monospace">
+                        390 GSM HOODIE
+                      </text>
+
+                      {/* Structured Trouser Silhouette */}
+                      <g stroke={isBlue ? '#8FA9C4' : '#D6CCBA'} strokeWidth="1.5" fill="none">
+                        <path d={`M${tLeft} 34 L${tRight} 34 L${tRight + 6} ${tBottom} L264 ${tBottom} L250 96 L236 ${tBottom} L${tLeft - 6} ${tBottom} Z`} />
+                        <line x1={tLeft} y1="46" x2={tRight} y2="46" strokeOpacity="0.45" />
+                        {/* E: Waist Line */}
+                        <line x1={tLeft + 2} y1="40" x2={tRight - 2} y2="40" stroke={accentStroke} strokeWidth="1.15" strokeDasharray="3 2" />
+                        {/* F: Outseam Line */}
+                        <line x1={tRight + 16} y1="34" x2={tRight + 16} y2={tBottom} stroke={accentStroke} strokeWidth="1.15" strokeDasharray="3 2" />
+                      </g>
+
+                      {/* Trouser Callout Badges E, F */}
+                      <circle cx="250" cy="40" r="7.5" fill={calloutFill} />
+                      <text x="250" y="43.2" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={calloutText}>E</text>
+
+                      <circle cx={tRight + 16} cy="106" r="7.5" fill={secFill} stroke={secStroke} strokeWidth="1" />
+                      <text x={tRight + 16} y="109.2" textAnchor="middle" fontSize="8.5" fontWeight="700" fill={secText}>F</text>
+
+                      <text x="250" y="194" textAnchor="middle" fontSize="9.2" fill="#D6CCBA" opacity="0.82" fontFamily="monospace">
+                        280 GSM TROUSER
+                      </text>
+                    </svg>
+
+                    {/* Complete A–F Readout Strip */}
+                    <div className="mt-2 pt-2 border-t border-white/10 grid grid-cols-2 gap-x-4 gap-y-1 text-[10.5px] font-mono-archive tabular-nums tracking-[0.06em]">
+                      <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                        <span className="opacity-70">A · CHEST</span>
+                        <span className="font-bold">{formatVal(activeSpec.hoodieChestPitToPitCm)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                        <span className="opacity-70">B · LENGTH</span>
+                        <span className="font-bold">{formatVal(activeSpec.hoodieLengthCm)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                        <span className="opacity-70">C · SHOULDER</span>
+                        <span className="font-bold">{formatVal(activeSpec.hoodieShoulderCm)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                        <span className="opacity-70">D · SLEEVE</span>
+                        <span className="font-bold">{formatVal(activeSpec.hoodieSleeveCm)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                        <span className="opacity-70">E · WAIST</span>
+                        <span className="font-bold">{formatVal(activeSpec.trouserWaistRelaxedCm)}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                        <span className="opacity-70">F · OUTSEAM</span>
+                        <span className="font-bold">{formatVal(activeSpec.trouserOutseamCm)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Proportional Scale Bars Across M–XXL (Responsive Stack on Mobile — Zero Clipping) */}
+                  <div
+                    className="lg:col-span-6 border p-3 flex flex-col justify-between gap-2.5"
+                    style={{
+                      backgroundColor: isBlue ? '#16202B' : '#191817',
+                      borderColor: isBlue ? 'rgba(70, 84, 98, 0.5)' : 'rgba(214, 204, 186, 0.18)',
+                    }}
+                  >
+                    <div>
+                      <span className="text-[10px] font-mono-archive uppercase tracking-[0.16em] block mb-2 opacity-80">
+                        PROPORTIONAL DRAPE SCALING (CHEST &amp; OUTSEAM)
+                      </span>
+                      <div className="space-y-2">
+                        {compareSizes.map((sz) => {
+                          const spec = SIZE_SPECIFICATIONS[sz];
+                          const isInspected = inspectedSize === sz;
+                          const chestPct = Math.round((spec.hoodieChestPitToPitCm / 66) * 100);
+                          return (
+                            <button
+                              key={`bar-${sz}`}
+                              type="button"
+                              onClick={() => setInspectedSize(sz)}
+                              className="w-full text-left cursor-pointer group block"
+                            >
+                              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 text-[10.5px] font-mono-archive mb-1">
+                                <span
+                                  className={`font-bold ${
+                                    isInspected ? 'underline underline-offset-4 text-white' : 'opacity-85 group-hover:opacity-100'
+                                  }`}
+                                >
+                                  SIZE {sz} · {fitSummary[sz].tag}
+                                </span>
+                                <span className="tabular-nums opacity-85 text-[10px] sm:text-[10.5px]">
+                                  Chest {formatVal(spec.hoodieChestPitToPitCm)} / Outseam {formatVal(spec.trouserOutseamCm)}
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 bg-black/45 overflow-hidden">
+                                <div
+                                  className="h-full transition-all duration-300"
+                                  style={{
+                                    width: `${chestPct}%`,
+                                    backgroundColor: isInspected
+                                      ? isBlue
+                                        ? '#8FA9C4'
+                                        : '#F5EFEB'
+                                      : isBlue
+                                        ? 'rgba(143, 169, 196, 0.35)'
+                                        : 'rgba(214, 204, 186, 0.35)',
+                                  }}
+                                />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div
+                      className="pt-2 border-t text-[11px] font-sans leading-snug"
+                      style={{
+                        borderColor: isBlue ? 'rgba(70, 84, 98, 0.4)' : 'rgba(214, 204, 186, 0.14)',
+                        color: isBlue ? '#BBC6D0' : '#D6CCBA',
+                      }}
+                    >
+                      <span className="font-mono-archive text-[9.5px] uppercase tracking-wider block mb-0.5 opacity-75">
+                        FIT NOTE · SIZE {inspectedSize}
+                      </span>
+                      {fitSummary[inspectedSize].note}. Boxy 390 GSM dropped-shoulder hoodie paired with structured 280 GSM straight-leg trousers.
+                    </div>
+                  </div>
+                </div>
+
+                {/* Responsive Comparison Table — Fits 100% Width on Both Mobile (390px) & Desktop (Zero Scroll Clipping) */}
+                <div
+                  className="border overflow-hidden"
+                  style={{
+                    borderColor: isBlue ? 'rgba(70, 84, 98, 0.55)' : 'rgba(214, 204, 186, 0.2)',
+                  }}
+                >
+                  <table className="w-full text-left border-collapse font-mono-archive text-[10px] sm:text-[11px] tabular-nums">
+                    <thead>
+                      <tr
+                        className="border-b uppercase tracking-wider"
+                        style={{
+                          backgroundColor: isBlue ? '#182330' : '#1E1D1B',
+                          borderColor: isBlue ? 'rgba(70, 84, 98, 0.5)' : 'rgba(214, 204, 186, 0.16)',
+                        }}
+                      >
+                        <th className="py-1.5 sm:py-2 px-2 sm:px-3.5 font-bold">
+                          <span className="sm:hidden">Spec ({sizeUnit})</span>
+                          <span className="hidden sm:inline">Garment Dimension</span>
+                        </th>
+                        {compareSizes.map((sz) => (
+                          <th
+                            key={`th-${sz}`}
+                            onClick={() => setInspectedSize(sz)}
+                            className="py-1.5 sm:py-2 px-1.5 sm:px-3.5 text-center font-bold cursor-pointer"
+                            style={{
+                              backgroundColor:
+                                inspectedSize === sz
+                                  ? isBlue
+                                    ? 'rgba(143, 169, 196, 0.22)'
+                                    : 'rgba(245, 239, 235, 0.14)'
+                                  : undefined,
+                              color: inspectedSize === sz ? '#FFFFFF' : undefined,
+                            }}
+                          >
+                            {sz}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/10">
+                      {[
+                        {
+                          mobileLabel: 'A · Chest',
+                          desktopLabel: 'A · Hoodie Chest (Pit-to-Pit)',
+                          getValue: (sz: (typeof compareSizes)[number]) =>
+                            formatVal(SIZE_SPECIFICATIONS[sz].hoodieChestPitToPitCm),
+                        },
+                        {
+                          mobileLabel: 'B · Length',
+                          desktopLabel: 'B · Hoodie Body Length',
+                          getValue: (sz: (typeof compareSizes)[number]) =>
+                            formatVal(SIZE_SPECIFICATIONS[sz].hoodieLengthCm),
+                        },
+                        {
+                          mobileLabel: 'C · Shoulder',
+                          desktopLabel: 'C · Shoulder Drop Width',
+                          getValue: (sz: (typeof compareSizes)[number]) =>
+                            formatVal(SIZE_SPECIFICATIONS[sz].hoodieShoulderCm),
+                        },
+                        {
+                          mobileLabel: 'D · Sleeve',
+                          desktopLabel: 'D · Sleeve Length',
+                          getValue: (sz: (typeof compareSizes)[number]) =>
+                            formatVal(SIZE_SPECIFICATIONS[sz].hoodieSleeveCm),
+                        },
+                        {
+                          mobileLabel: 'E · Waist',
+                          desktopLabel: 'E · Trouser Waist (Relaxed)',
+                          getValue: (sz: (typeof compareSizes)[number]) =>
+                            formatVal(SIZE_SPECIFICATIONS[sz].trouserWaistRelaxedCm),
+                        },
+                        {
+                          mobileLabel: 'Inseam',
+                          desktopLabel: 'Trouser Inseam',
+                          getValue: (sz: (typeof compareSizes)[number]) =>
+                            formatVal(SIZE_SPECIFICATIONS[sz].trouserInseamCm),
+                        },
+                        {
+                          mobileLabel: 'F · Outseam',
+                          desktopLabel: 'F · Trouser Outseam',
+                          getValue: (sz: (typeof compareSizes)[number]) =>
+                            formatVal(SIZE_SPECIFICATIONS[sz].trouserOutseamCm),
+                        },
+                        {
+                          mobileLabel: 'Body Chest',
+                          desktopLabel: 'Recommended Chest',
+                          getValue: (sz: (typeof compareSizes)[number], isMobile: boolean) =>
+                            formatChestRange(sz, isMobile),
+                        },
+                      ].map((row) => (
+                        <tr key={row.desktopLabel} className="hover:bg-white/[0.03]">
+                          <td className="py-1.5 px-2 sm:px-3.5 text-[#D6CCBA]/90 font-sans text-[11px] sm:text-xs">
+                            <span className="sm:hidden">{row.mobileLabel}</span>
+                            <span className="hidden sm:inline">{row.desktopLabel}</span>
+                          </td>
+                          {compareSizes.map((sz) => (
+                            <td
+                              key={`${row.desktopLabel}-${sz}`}
+                              onClick={() => setInspectedSize(sz)}
+                              className={`py-1.5 px-1 sm:px-3.5 text-center cursor-pointer whitespace-nowrap ${
+                                inspectedSize === sz ? 'font-bold text-white' : 'text-[#D6CCBA]/80'
+                              }`}
+                              style={{
+                                backgroundColor:
+                                  inspectedSize === sz
+                                    ? isBlue
+                                      ? 'rgba(143, 169, 196, 0.14)'
+                                      : 'rgba(245, 239, 235, 0.08)'
+                                    : undefined,
+                              }}
+                            >
+                              <span className="sm:hidden">{row.getValue(sz, true)}</span>
+                              <span className="hidden sm:inline">{row.getValue(sz, false)}</span>
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Modal Footer CTA */}
+              <div
+                className="px-4 sm:px-6 py-2.5 sm:py-3 border-t flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 shrink-0"
+                style={{
+                  backgroundColor: isBlue ? '#182330' : '#1B1A18',
+                  borderColor: isBlue ? 'rgba(143, 169, 196, 0.25)' : 'rgba(214, 204, 186, 0.16)',
+                }}
+              >
+                <p className="text-[10.5px] sm:text-[11px] font-mono-archive text-[#D6CCBA]/75">
+                  Size S — Archive Closed · Tolerance ±1 cm across garment-dyed batches.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSize(inspectedSize);
+                    setIsSizeGuideOpen(false);
+                  }}
+                  className="w-full sm:w-auto px-5 py-2 text-xs font-mono-archive uppercase tracking-[0.18em] font-bold flex items-center justify-center gap-2 cursor-pointer transition-all hover:brightness-110"
+                  style={{
+                    backgroundColor: isBlue ? '#8FA9C4' : '#F5EFEB',
+                    color: isBlue ? '#111820' : '#161616',
+                  }}
+                >
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Select Size {inspectedSize}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })(), document.body)}
     </section>
   );
 };

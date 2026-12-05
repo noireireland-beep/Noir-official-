@@ -489,3 +489,108 @@ test('9. Vercel /api/stripe/webhook reads exact formatted raw bytes from PassThr
     }
   }
 });
+
+test('10. Dedicated Vercel /api/stripe/status and /api/stripe/webhook handlers work directly without catch-all', async () => {
+  const statusHandler = (await import('../../api/stripe/status.js')).default;
+  const webhookHandler = (await import('../../api/stripe/webhook.js')).default;
+
+  let statusCode = 0;
+  let statusBody = '';
+  const statusRes: any = {
+    setHeader() {},
+    set statusCode(c: number) {
+      statusCode = c;
+    },
+    get statusCode() {
+      return statusCode;
+    },
+    end(chunk?: string) {
+      if (chunk) statusBody += chunk;
+    },
+  };
+
+  await statusHandler({ method: 'GET' } as any, statusRes);
+  assert.equal(statusCode, 200);
+  const parsedStatus = JSON.parse(statusBody);
+  assert.equal(parsedStatus.success, true);
+  assert.equal(typeof parsedStatus.configured, 'boolean');
+
+  const prevSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  const testSecret = `whsec_test_${'w'.repeat(24)}`;
+  process.env.STRIPE_WEBHOOK_SECRET = testSecret;
+  try {
+    const rawPayload = JSON.stringify({ id: 'evt_direct_1', type: 'payment_intent.created' }, null, 2);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const sigHex = crypto
+      .createHmac('sha256', testSecret)
+      .update(`${nowSec}.${rawPayload}`, 'utf8')
+      .digest('hex');
+
+    const stream = new PassThrough();
+    stream.write(rawPayload);
+    stream.end();
+
+    let whCode = 0;
+    let whBody = '';
+    const whRes: any = {
+      setHeader() {},
+      set statusCode(c: number) {
+        whCode = c;
+      },
+      get statusCode() {
+        return whCode;
+      },
+      end(chunk?: string) {
+        if (chunk) whBody += chunk;
+      },
+    };
+
+    await webhookHandler(
+      {
+        method: 'POST',
+        headers: {
+          'stripe-signature': `t=${nowSec},v1=${sigHex}`,
+          'content-type': 'application/json',
+        },
+        readableEnded: true,
+        read: stream.read.bind(stream),
+      } as any,
+      whRes
+    );
+    assert.equal(whCode, 200);
+    assert.deepEqual(JSON.parse(whBody), { received: true });
+  } finally {
+    if (typeof prevSecret === 'string') {
+      process.env.STRIPE_WEBHOOK_SECRET = prevSecret;
+    } else {
+      delete process.env.STRIPE_WEBHOOK_SECRET;
+    }
+  }
+});
+
+test('11. Firestore REST encoder/decoder round-trips nested orders, integers, doubles, arrays, and booleans', async () => {
+  const { toFirestoreFields, fromFirestoreFields, generateFirestoreDocId } = await import(
+    './firebase-admin.js'
+  );
+  const docId = generateFirestoreDocId();
+  assert.equal(docId.length, 20);
+  assert.match(docId, /^[A-Za-z0-9]{20}$/);
+
+  const sample = {
+    orderReference: 'NOIRE-88-CARD-REST01',
+    financials: { unitPriceEur: 88, totalEur: 176, discountRate: 0.0, currency: 'EUR' },
+    paidConfirmationSent: true,
+    optionalUndefined: undefined,
+    notes: null,
+    items: [{ size: 'M', quantity: 2 }],
+  };
+  const encoded = toFirestoreFields(sample);
+  assert.equal('optionalUndefined' in encoded, false);
+  const decoded = fromFirestoreFields(encoded);
+  assert.equal(decoded.orderReference, 'NOIRE-88-CARD-REST01');
+  assert.equal(decoded.financials.unitPriceEur, 88);
+  assert.equal(decoded.paidConfirmationSent, true);
+  assert.equal(decoded.notes, null);
+  assert.deepEqual(decoded.items, [{ size: 'M', quantity: 2 }]);
+});
+

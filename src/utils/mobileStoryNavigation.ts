@@ -201,3 +201,24 @@ export function computeActiveSlideFromScroll(params: {
 
   return closestIndex;
 }
+
+export function shouldShowStoryGlassBar(state: Pick<StoryProgressState, 'isStoryActive' | 'progress'>): boolean {
+  if (!state.isStoryActive) return false;
+  if (!Number.isFinite(state.progress)) return false;
+  return state.progress < 0.992;
+}
+
+export function stepPerspectiveIndex(params: {
+  currentIndex: number;
+  direction: 1 | -1;
+  totalCount: number;
+}): number {
+  const { currentIndex, direction, totalCount } = params;
+  if (!Number.isFinite(totalCount) || totalCount <= 1) return 0;
+  const safeCount = Math.floor(totalCount);
+  const safeCurrent = Number.isFinite(currentIndex)
+    ? ((Math.round(currentIndex) % safeCount) + safeCount) % safeCount
+    : 0;
+  return (safeCurrent + direction + safeCount) % safeCount;
+}
+
