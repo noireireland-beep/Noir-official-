@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   verifyAndFinalizeStripePayment,
   cancelAndReleaseStripeOrder,
-} from '../../src/server/orders-service.js';
-import { verifyStripeWebhookSignature } from '../../src/server/stripe-service.js';
+} from '../src/server/orders-service.js';
+import { verifyStripeWebhookSignature } from '../src/server/stripe-service.js';
 
 export const config = {
   api: {

@@ -1,4 +1,4 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   verifyAdminRequest,
   getAdminDashboardStats,
@@ -9,9 +9,7 @@ import {
   ADMIN_CONFIGURED_PASSWORD,
   createAdminSessionToken,
 } from '../src/server/admin-service.js';
-import {
-  isPlaceholderEnvValue,
-} from '../src/server/firebase-admin.js';
+import { isPlaceholderEnvValue } from '../src/server/firebase-admin.js';
 import {
   getInventorySnapshot,
   getOrderById,
@@ -19,22 +17,34 @@ import {
 } from '../src/server/storage-store.js';
 import { resendCustomerEmail } from '../src/server/notifications.js';
 import {
+  createOrder,
   verifyAndFinalizeStripePayment,
   cancelAndReleaseStripeOrder,
 } from '../src/server/orders-service.js';
-import {
-  getSafeStripeStatus,
-  verifyStripeWebhookSignature,
-} from '../src/server/stripe-service.js';
+import { getSafeStripeStatus } from '../src/server/stripe-service.js';
 
-function setCorsHeaders(res: VercelResponse): void {
+type ApiRequest = IncomingMessage & {
+  url?: string;
+  method?: string;
+  body?: unknown;
+  rawBody?: unknown;
+  query?: Record<string, string | string[] | undefined>;
+  headers: Record<string, string | string[] | undefined>;
+};
+
+function setCorsHeaders(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Stripe-Signature');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 }
 
-function resolveRequestOrigin(req: VercelRequest): string {
+function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+  res.statusCode = statusCode;
+  res.end(JSON.stringify(payload));
+}
+
+function resolveRequestOrigin(req: ApiRequest): string {
   const originHeader = req.headers.origin;
   if (typeof originHeader === 'string' && /^https?:\/\/[^/\s]+$/i.test(originHeader.trim())) {
     return originHeader.trim().replace(/\/+$/, '');
@@ -55,102 +65,78 @@ function resolveRequestOrigin(req: VercelRequest): string {
   return `${protocol}://${host}`;
 }
 
-function parseJsonBody(rawBody: unknown): Record<string, unknown> {
-  if (!rawBody) return {};
-  if (Buffer.isBuffer(rawBody)) {
-    try {
-      return JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
-    } catch {
-      return {};
-    }
-  }
-  if (typeof rawBody === 'string') {
-    try {
-      return JSON.parse(rawBody) as Record<string, unknown>;
-    } catch {
-      return {};
-    }
-  }
-  if (typeof rawBody === 'object') {
-    return rawBody as Record<string, unknown>;
-  }
-  return {};
-}
-
-async function resolveRawWebhookBody(req: VercelRequest): Promise<string> {
-  const reqWithRaw = req as VercelRequest & { rawBody?: unknown };
-  if (typeof reqWithRaw.rawBody === 'string') {
-    return reqWithRaw.rawBody;
-  }
-  if (Buffer.isBuffer(reqWithRaw.rawBody)) {
-    return reqWithRaw.rawBody.toString('utf8');
-  }
-
-  // Read Vercel's restored PassThrough stream (req.read) BEFORE touching lazy req.body getter
-  if (typeof req.read === 'function') {
-    const syncChunks: Buffer[] = [];
-    let chunk: unknown;
-    while ((chunk = req.read()) !== null) {
-      syncChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-    }
-    if (syncChunks.length > 0) {
-      return Buffer.concat(syncChunks).toString('utf8');
-    }
-  }
-
+async function readJsonBody(
+  req: ApiRequest
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false }> {
+  let raw: unknown = req.body;
   if (
-    !req.readableEnded &&
+    typeof raw === 'undefined' &&
     req.method !== 'GET' &&
     req.method !== 'HEAD' &&
+    req.method !== 'OPTIONS' &&
+    !req.readableEnded &&
     typeof req[Symbol.asyncIterator] === 'function'
   ) {
-    const chunks: Buffer[] = [];
+    const buffers: Buffer[] = [];
     for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      buffers.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
-    if (chunks.length > 0) {
-      return Buffer.concat(chunks).toString('utf8');
+    raw = Buffer.concat(buffers).toString('utf8');
+  }
+  if (Buffer.isBuffer(raw)) {
+    raw = raw.toString('utf8');
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed = raw ? JSON.parse(raw) : {};
+      return {
+        ok: true,
+        data: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {},
+      };
+    } catch {
+      return { ok: false };
     }
   }
-
-  if (Buffer.isBuffer(req.body)) {
-    return req.body.toString('utf8');
+  if (raw && typeof raw === 'object') {
+    return { ok: true, data: raw as Record<string, unknown> };
   }
-  if (typeof req.body === 'string') {
-    return req.body;
-  }
-  if (req.body && typeof req.body === 'object') {
-    return JSON.stringify(req.body);
-  }
-  return '';
+  return { ok: true, data: {} };
 }
 
-async function resolveRequestBody(req: VercelRequest): Promise<unknown> {
-  if (typeof req.body !== 'undefined') {
-    return req.body;
+function getParsedUrl(req: ApiRequest): URL {
+  try {
+    return new URL(req.url || '/', 'http://localhost');
+  } catch {
+    return new URL('/', 'http://localhost');
   }
-  if (
-    req.method === 'GET' ||
-    req.method === 'HEAD' ||
-    req.method === 'OPTIONS' ||
-    req.readableEnded ||
-    typeof req[Symbol.asyncIterator] !== 'function'
-  ) {
-    return undefined;
-  }
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString('utf8');
 }
 
-function getSubPath(req: VercelRequest): string {
-  const rawUrl = (req.url || '').split('?')[0];
-  const isCatchAllTemplatePath = /(\[|%5B)\.\.\.route(\]|%5D)/i.test(rawUrl);
-  if (rawUrl.startsWith('/api') && !isCatchAllTemplatePath) {
-    return rawUrl.slice(4) || '/';
+function getQueryParam(req: ApiRequest, parsedUrl: URL, key: string): string | undefined {
+  const fromSearch = parsedUrl.searchParams.get(key);
+  if (fromSearch !== null) return fromSearch;
+  const fromQuery = req.query?.[key];
+  if (Array.isArray(fromQuery)) return fromQuery[0];
+  if (typeof fromQuery === 'string') return fromQuery;
+  return undefined;
+}
+
+function getSubPath(req: ApiRequest, parsedUrl: URL): string {
+  const rawPathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
+  const routeQuery = getQueryParam(req, parsedUrl, '__route');
+
+  // When Vercel rewrites /api/(.*) -> /api/index?__route=$1, prefer __route if pathname became /api/index
+  const isRewrittenIndex = rawPathname === '/api/index' || rawPathname === '/api/index.js';
+  const isCatchAllTemplate = /(\[|%5B)\.\.\.route(\]|%5D)/i.test(rawPathname);
+
+  if (routeQuery && (isRewrittenIndex || isCatchAllTemplate || !rawPathname.startsWith('/api/'))) {
+    const normalized = routeQuery.replace(/^\/+|\/+$/g, '');
+    return normalized ? `/${normalized}` : '/';
   }
+
+  if (rawPathname.startsWith('/api') && !isCatchAllTemplate && !isRewrittenIndex) {
+    return rawPathname.slice(4) || '/';
+  }
+
   const routeParam = req.query?.['...route'] ?? req.query?.route;
   if (Array.isArray(routeParam) && routeParam.length > 0) {
     const joined = routeParam
@@ -163,37 +149,93 @@ function getSubPath(req: VercelRequest): string {
     const normalized = routeParam.trim().replace(/^\/+/, '');
     return normalized ? `/${normalized}` : '/';
   }
-  if (rawUrl.startsWith('/api')) {
-    return rawUrl.slice(4) || '/';
-  }
-  return rawUrl || '/';
+
+  return rawPathname.startsWith('/api') ? rawPathname.slice(4) || '/' : rawPathname;
 }
 
-export default async function handler(
-  req: VercelRequest,
-  res: VercelResponse
-): Promise<void> {
+export default async function handler(req: ApiRequest, res: ServerResponse): Promise<void> {
   setCorsHeaders(res);
 
   if (req.method === 'OPTIONS') {
-    res.status(204).end();
+    res.statusCode = 204;
+    res.end();
     return;
   }
 
-  const subPath = getSubPath(req);
+  const parsedUrl = getParsedUrl(req);
+  const subPath = getSubPath(req, parsedUrl);
   const method = (req.method || 'GET').toUpperCase();
 
   try {
     // ── GET /api/inventory ────────────────────────────────────────────────────
     if (subPath === '/inventory' && method === 'GET') {
       const stock = await getInventorySnapshot();
-      res.status(200).json({ success: true, stock });
+      sendJson(res, 200, { success: true, stock });
+      return;
+    }
+
+    // ── POST /api/orders ──────────────────────────────────────────────────────
+    if (subPath === '/orders') {
+      if (method !== 'POST') {
+        res.setHeader('Allow', 'POST, OPTIONS');
+        sendJson(res, 405, {
+          success: false,
+          error: `Method ${method} not allowed. Use POST.`,
+        });
+        return;
+      }
+
+      const bodyResult = await readJsonBody(req);
+      if (!bodyResult.ok) {
+        sendJson(res, 400, {
+          success: false,
+          error: 'Invalid JSON request body.',
+          errors: ['Invalid JSON request body.'],
+        });
+        return;
+      }
+
+      const baseUrl = resolveRequestOrigin(req);
+      const result = await createOrder(bodyResult.data, baseUrl);
+
+      if (!result.success || !result.order) {
+        const errorList = result.errors?.length
+          ? result.errors
+          : [result.error || 'Order placement failed.'];
+        sendJson(res, result.statusCode || 400, {
+          success: false,
+          error: result.error || errorList.join(' '),
+          errors: errorList,
+        });
+        return;
+      }
+
+      const order = result.order;
+      sendJson(res, 201, {
+        success: true,
+        orderId: order.id,
+        orderReference: order.orderReference,
+        stripeSessionId: order.stripeSessionId,
+        checkoutUrl: order.checkoutUrl,
+        order: {
+          orderReference: order.orderReference,
+          customer: order.customer,
+          items: order.items,
+          financials: order.financials,
+          paymentMethod: order.paymentMethod,
+          paymentStatus: order.paymentStatus,
+          stripeSessionId: order.stripeSessionId,
+          checkoutUrl: order.checkoutUrl,
+          orderStatus: order.orderStatus,
+          createdAt: order.createdAt,
+        },
+      });
       return;
     }
 
     // ── GET /api/stripe/status ────────────────────────────────────────────────
     if (subPath === '/stripe/status' && method === 'GET') {
-      res.status(200).json({
+      sendJson(res, 200, {
         success: true,
         ...getSafeStripeStatus(),
       });
@@ -202,7 +244,12 @@ export default async function handler(
 
     // ── POST /api/stripe/verify-session ───────────────────────────────────────
     if (subPath === '/stripe/verify-session' && method === 'POST') {
-      const body = parseJsonBody(await resolveRequestBody(req));
+      const bodyResult = await readJsonBody(req);
+      if (!bodyResult.ok) {
+        sendJson(res, 400, { success: false, paid: false, error: 'Malformed JSON payload.' });
+        return;
+      }
+      const body = bodyResult.data;
       const result = await verifyAndFinalizeStripePayment({
         sessionId: String(body.sessionId || ''),
         orderReference: typeof body.orderReference === 'string' ? body.orderReference : undefined,
@@ -210,7 +257,7 @@ export default async function handler(
       });
 
       if (!result.success || !result.order) {
-        res.status(result.statusCode || 400).json({
+        sendJson(res, result.statusCode || 400, {
           success: false,
           paid: result.paid,
           error: result.error || 'Unable to verify Stripe payment.',
@@ -218,7 +265,7 @@ export default async function handler(
         return;
       }
 
-      res.status(200).json({
+      sendJson(res, 200, {
         success: true,
         paid: true,
         alreadyPaid: Boolean(result.alreadyPaid),
@@ -239,7 +286,12 @@ export default async function handler(
 
     // ── POST /api/stripe/cancel-session ───────────────────────────────────────
     if (subPath === '/stripe/cancel-session' && method === 'POST') {
-      const body = parseJsonBody(await resolveRequestBody(req));
+      const bodyResult = await readJsonBody(req);
+      if (!bodyResult.ok) {
+        sendJson(res, 400, { success: false, cancelled: false, error: 'Malformed JSON payload.' });
+        return;
+      }
+      const body = bodyResult.data;
       const result = await cancelAndReleaseStripeOrder({
         sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
         orderReference: typeof body.orderReference === 'string' ? body.orderReference : undefined,
@@ -247,7 +299,7 @@ export default async function handler(
       });
 
       if (!result.success) {
-        res.status(result.statusCode || 400).json({
+        sendJson(res, result.statusCode || 400, {
           success: false,
           cancelled: false,
           alreadyPaid: Boolean(result.alreadyPaid),
@@ -257,7 +309,7 @@ export default async function handler(
         return;
       }
 
-      res.status(200).json({
+      sendJson(res, 200, {
         success: true,
         cancelled: result.cancelled,
         orderReference: result.order?.orderReference,
@@ -265,69 +317,21 @@ export default async function handler(
       return;
     }
 
-    // ── POST /api/stripe/webhook ──────────────────────────────────────────────
-    if (subPath === '/stripe/webhook' && method === 'POST') {
-      const rawBody = await resolveRawWebhookBody(req);
-
-      const sigHeader =
-        typeof req.headers['stripe-signature'] === 'string'
-          ? req.headers['stripe-signature']
-          : undefined;
-      const sigCheck = verifyStripeWebhookSignature({
-        rawBody,
-        signatureHeader: sigHeader,
-        webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
-      });
-
-      if (!sigCheck.valid) {
-        res.status(400).json({ success: false, error: sigCheck.error });
-        return;
-      }
-
-      const event = parseJsonBody(rawBody) as {
-        type?: string;
-        data?: { object?: { id?: string; metadata?: Record<string, string>; client_reference_id?: string } };
-      };
-      const sessionObj = event?.data?.object;
-      const sessionId = sessionObj?.id;
-      const orderReference = sessionObj?.metadata?.orderReference || sessionObj?.client_reference_id;
-
-      if (
-        (event?.type === 'checkout.session.completed' ||
-          event?.type === 'checkout.session.async_payment_succeeded') &&
-        sessionId
-      ) {
-        await verifyAndFinalizeStripePayment({
-          sessionId,
-          orderReference,
-          baseUrl: resolveRequestOrigin(req),
-        });
-      } else if (
-        (event?.type === 'checkout.session.expired' ||
-          event?.type === 'checkout.session.async_payment_failed') &&
-        (sessionId || orderReference)
-      ) {
-        await cancelAndReleaseStripeOrder({
-          sessionId,
-          orderReference,
-          baseUrl: resolveRequestOrigin(req),
-        });
-      }
-
-      res.status(200).json({ received: true });
-      return;
-    }
-
     // ── POST /api/admin/login ─────────────────────────────────────────────────
     if (subPath === '/admin/login' && method === 'POST') {
-      const body = parseJsonBody(await resolveRequestBody(req));
+      const bodyResult = await readJsonBody(req);
+      if (!bodyResult.ok) {
+        sendJson(res, 400, { success: false, error: 'Malformed JSON payload.' });
+        return;
+      }
+      const body = bodyResult.data;
       const normalizedEmail = String(body.email || '')
         .trim()
         .toLowerCase();
       const password = String(body.password || '');
 
       if (!normalizedEmail) {
-        res.status(400).json({
+        sendJson(res, 400, {
           success: false,
           field: 'email',
           error: 'Archive administrator email is required.',
@@ -336,7 +340,7 @@ export default async function handler(
       }
 
       if (!ADMIN_ALLOWLIST.map((e) => e.toLowerCase()).includes(normalizedEmail)) {
-        res.status(401).json({
+        sendJson(res, 401, {
           success: false,
           field: 'email',
           error: 'Unrecognized administrator credentials. Access denied.',
@@ -345,7 +349,7 @@ export default async function handler(
       }
 
       if (!password) {
-        res.status(400).json({
+        sendJson(res, 400, {
           success: false,
           field: 'password',
           error: 'Archive security password is required.',
@@ -354,7 +358,7 @@ export default async function handler(
       }
 
       if (password !== ADMIN_CONFIGURED_PASSWORD) {
-        res.status(401).json({
+        sendJson(res, 401, {
           success: false,
           field: 'password',
           error: 'Incorrect security key. Access denied.',
@@ -363,7 +367,7 @@ export default async function handler(
       }
 
       const token = createAdminSessionToken(normalizedEmail);
-      res.status(200).json({
+      sendJson(res, 200, {
         success: true,
         token,
         user: {
@@ -385,9 +389,8 @@ export default async function handler(
       if (!authCheck.authorized || !authCheck.context) {
         const isUnauthenticated =
           !authHeader ||
-          (authCheck.error &&
-            authCheck.error.toLowerCase().includes('unauthorized'));
-        res.status(isUnauthenticated ? 401 : 403).json({
+          Boolean(authCheck.error && authCheck.error.toLowerCase().includes('unauthorized'));
+        sendJson(res, isUnauthenticated ? 401 : 403, {
           success: false,
           error: authCheck.error || 'Administrator authorization required.',
         });
@@ -397,26 +400,17 @@ export default async function handler(
       // GET /api/admin/stats
       if (subPath === '/admin/stats' && method === 'GET') {
         const stats = await getAdminDashboardStats();
-        res.status(200).json({ success: true, stats });
+        sendJson(res, 200, { success: true, stats });
         return;
       }
 
       // GET /api/admin/orders
       if (subPath === '/admin/orders' && method === 'GET') {
-        const status =
-          typeof req.query?.status === 'string' ? req.query.status : undefined;
-        const paymentStatus =
-          typeof req.query?.paymentStatus === 'string'
-            ? req.query.paymentStatus
-            : undefined;
-        const search =
-          typeof req.query?.search === 'string' ? req.query.search : undefined;
-        const orders = await listAdminOrders({
-          status,
-          paymentStatus,
-          search,
-        });
-        res.status(200).json({ success: true, orders });
+        const status = getQueryParam(req, parsedUrl, 'status');
+        const paymentStatus = getQueryParam(req, parsedUrl, 'paymentStatus');
+        const search = getQueryParam(req, parsedUrl, 'search');
+        const orders = await listAdminOrders({ status, paymentStatus, search });
+        sendJson(res, 200, { success: true, orders });
         return;
       }
 
@@ -430,7 +424,7 @@ export default async function handler(
           fromEmail !== 'Atelier NOIRÉ <onboarding@resend.dev>' &&
           !fromEmail.includes('@resend.dev');
 
-        res.status(200).json({
+        sendJson(res, 200, {
           success: true,
           hasApiKey,
           fromEmail,
@@ -444,18 +438,26 @@ export default async function handler(
         return;
       }
 
-      // PATCH /api/admin/orders/:id/status
+      // PATCH / POST /api/admin/status OR /api/admin/orders/:id/status
       const statusMatch = subPath.match(/^\/admin\/orders\/([^/]+)\/status$/);
-      if (statusMatch && method === 'PATCH') {
-        const orderId = decodeURIComponent(statusMatch[1]);
-        const body = parseJsonBody(await resolveRequestBody(req));
-        const status = body.status as string | undefined;
+      if (
+        (statusMatch || subPath === '/admin/status') &&
+        (method === 'PATCH' || method === 'POST')
+      ) {
+        const bodyResult = await readJsonBody(req);
+        if (!bodyResult.ok) {
+          sendJson(res, 400, { success: false, error: 'Malformed JSON' });
+          return;
+        }
+        const body = bodyResult.data;
+        const orderId = statusMatch
+          ? decodeURIComponent(statusMatch[1])
+          : String(body.orderId || getQueryParam(req, parsedUrl, 'id') || '');
+        const status = typeof body.status === 'string' ? body.status : '';
         const note = typeof body.note === 'string' ? body.note : undefined;
 
-        if (!status) {
-          res
-            .status(400)
-            .json({ success: false, error: 'Missing status parameter.' });
+        if (!orderId || !status) {
+          sendJson(res, 400, { success: false, error: 'Missing orderId or status parameter.' });
           return;
         }
 
@@ -466,20 +468,30 @@ export default async function handler(
           note
         );
         if (!result.success) {
-          res.status(400).json({ success: false, error: result.error });
+          sendJson(res, 400, { success: false, error: result.error });
           return;
         }
-        res.status(200).json({ success: true, order: result.order });
+        sendJson(res, 200, { success: true, order: result.order });
         return;
       }
 
-      // POST /api/admin/orders/:id/reconcile
-      const reconcileMatch = subPath.match(
-        /^\/admin\/orders\/([^/]+)\/reconcile$/
-      );
-      if (reconcileMatch && method === 'POST') {
-        const orderId = decodeURIComponent(reconcileMatch[1]);
-        const body = parseJsonBody(await resolveRequestBody(req));
+      // POST /api/admin/reconcile OR /api/admin/orders/:id/reconcile
+      const reconcileMatch = subPath.match(/^\/admin\/orders\/([^/]+)\/reconcile$/);
+      if ((reconcileMatch || subPath === '/admin/reconcile') && method === 'POST') {
+        const bodyResult = await readJsonBody(req);
+        if (!bodyResult.ok) {
+          sendJson(res, 400, { success: false, error: 'Malformed JSON' });
+          return;
+        }
+        const body = bodyResult.data;
+        const orderId = reconcileMatch
+          ? decodeURIComponent(reconcileMatch[1])
+          : String(body.orderId || getQueryParam(req, parsedUrl, 'id') || '');
+
+        if (!orderId) {
+          sendJson(res, 400, { success: false, error: 'Missing orderId parameter.' });
+          return;
+        }
 
         const result = await reconcileCodSettlement(
           orderId,
@@ -492,9 +504,7 @@ export default async function handler(
             ) as Parameters<typeof reconcileCodSettlement>[1]['settlementStatus'],
             amountRemittedEur: Number(body.amountRemittedEur) || 0,
             remittanceDate:
-              typeof body.remittanceDate === 'string'
-                ? body.remittanceDate
-                : undefined,
+              typeof body.remittanceDate === 'string' ? body.remittanceDate : undefined,
             reconciliationNotes:
               typeof body.reconciliationNotes === 'string'
                 ? body.reconciliationNotes
@@ -504,34 +514,42 @@ export default async function handler(
         );
 
         if (!result.success) {
-          res.status(400).json({ success: false, error: result.error });
+          sendJson(res, 400, { success: false, error: result.error });
           return;
         }
-        res.status(200).json({
+        sendJson(res, 200, {
           success: true,
           message: 'COD reconciliation recorded successfully.',
         });
         return;
       }
 
-      // POST /api/admin/orders/:id/resend-email OR /api/admin/resend-email
-      const resendMatch = subPath.match(
-        /^\/admin\/orders\/([^/]+)\/resend-email$/
-      );
+      // POST /api/admin/resend-email OR /api/admin/orders/:id/resend-email
+      const resendMatch = subPath.match(/^\/admin\/orders\/([^/]+)\/resend-email$/);
       if ((resendMatch || subPath === '/admin/resend-email') && method === 'POST') {
-        const body = parseJsonBody(await resolveRequestBody(req));
+        const bodyResult = await readJsonBody(req);
+        if (!bodyResult.ok) {
+          sendJson(res, 400, { success: false, error: 'Malformed JSON payload.' });
+          return;
+        }
+        const body = bodyResult.data;
         const orderId = resendMatch
           ? decodeURIComponent(resendMatch[1])
-          : String(body.orderId || req.query?.id || req.query?.orderId || '');
+          : String(
+              body.orderId ||
+                getQueryParam(req, parsedUrl, 'id') ||
+                getQueryParam(req, parsedUrl, 'orderId') ||
+                ''
+            );
 
         if (!orderId) {
-          res.status(400).json({ success: false, error: 'Missing orderId parameter.' });
+          sendJson(res, 400, { success: false, error: 'Missing orderId parameter.' });
           return;
         }
 
         const order = await getOrderById(orderId);
         if (!order) {
-          res.status(404).json({ success: false, error: 'Order not found.' });
+          sendJson(res, 404, { success: false, error: 'Order not found.' });
           return;
         }
 
@@ -547,7 +565,7 @@ export default async function handler(
         });
         const jobs = await getNotificationJobsForOrder(order.orderReference);
 
-        res.status(200).json({
+        sendJson(res, 200, {
           success: result.success,
           status: result.status,
           recipient: result.recipient,
@@ -558,14 +576,13 @@ export default async function handler(
       }
     }
 
-    res.status(404).json({
+    sendJson(res, 404, {
       success: false,
       error: `API endpoint ${method} ${subPath} not found.`,
     });
   } catch (err: unknown) {
     console.error(`Unhandled error in /api${subPath}:`, err);
-    const message =
-      err instanceof Error ? err.message : 'Internal server error.';
-    res.status(500).json({ success: false, error: message });
+    const message = err instanceof Error ? err.message : 'Internal server error.';
+    sendJson(res, 500, { success: false, error: message });
   }
 }

@@ -507,22 +507,17 @@ test('17. Vercel /api handlers work for admin login, catch-all routing, stats, o
   try {
     if (hadPrevious) fs.unlinkSync(storeFile);
 
-    const catchAllHandler = (await import('../../api/[...route].js')).default;
-    const statsHandler = (await import('../../api/admin/stats.js')).default;
-    const ordersHandler = (await import('../../api/admin/orders.js')).default;
-    const statusHandler = (await import('../../api/admin/status.js')).default;
-    const reconcileHandler = (await import('../../api/admin/reconcile.js')).default;
-    const inventoryHandler = (await import('../../api/inventory.js')).default;
+    const apiHandler = (await import('../../api/index.js')).default;
     const { ADMIN_CONFIGURED_PASSWORD } = await import('./admin-service.js');
 
-    // OPTIONS preflight on catch-all
+    // OPTIONS preflight on consolidated handler
     const optRes = createMockVercelRes();
-    await catchAllHandler({ method: 'OPTIONS', url: '/api/admin/login', headers: {}, query: {} } as any, optRes as any);
+    await apiHandler({ method: 'OPTIONS', url: '/api/admin/login', headers: {}, query: {} } as any, optRes as any);
     assert.equal(optRes.statusCode, 204);
 
     // Wrong password rejected cleanly as JSON 401
     const badLoginRes = createMockVercelRes();
-    await catchAllHandler(
+    await apiHandler(
       {
         method: 'POST',
         url: '/api/admin/login',
@@ -536,14 +531,14 @@ test('17. Vercel /api handlers work for admin login, catch-all routing, stats, o
     assert.equal(badLoginRes.parseJson().success, false);
     assert.equal(badLoginRes.parseJson().field, 'password');
 
-    // Valid login via encoded Vercel catch-all URL + [...route] query
+    // Valid login via Vercel rewritten /api/index?__route=admin/login
     const goodLoginRes = createMockVercelRes();
-    await catchAllHandler(
+    await apiHandler(
       {
         method: 'POST',
-        url: '/api/%5B...route%5D?...route=admin&...route=login',
+        url: '/api/index?__route=admin/login',
         headers: { 'content-type': 'application/json' },
-        query: { '...route': ['admin', 'login'] },
+        query: { __route: 'admin/login' },
         body: Buffer.from(JSON.stringify({ email: 'noire.ireland@gmail.com', password: ADMIN_CONFIGURED_PASSWORD })),
       } as any,
       goodLoginRes as any
@@ -557,19 +552,22 @@ test('17. Vercel /api handlers work for admin login, catch-all routing, stats, o
 
     // Unauthenticated request to /api/admin/stats -> 401
     const unauthStatsRes = createMockVercelRes();
-    await statsHandler({ method: 'GET', headers: {} } as any, unauthStatsRes as any);
+    await apiHandler({ method: 'GET', url: '/api/index?__route=admin/stats', headers: {} } as any, unauthStatsRes as any);
     assert.equal(unauthStatsRes.statusCode, 401);
 
     // Authenticated /api/admin/stats -> 200 JSON
     const statsRes = createMockVercelRes();
-    await statsHandler({ method: 'GET', headers: { authorization: `Bearer ${token}` } } as any, statsRes as any);
+    await apiHandler(
+      { method: 'GET', url: '/api/index?__route=admin/stats', headers: { authorization: `Bearer ${token}` } } as any,
+      statsRes as any
+    );
     assert.equal(statsRes.statusCode, 200);
     assert.equal(statsRes.parseJson().success, true);
     assert.equal(typeof statsRes.parseJson().stats.totalOrders, 'number');
 
     // Authenticated /api/admin/orders -> 200 JSON
     const ordersRes = createMockVercelRes();
-    await ordersHandler(
+    await apiHandler(
       { method: 'GET', url: '/api/admin/orders', headers: { authorization: `Bearer ${token}` } } as any,
       ordersRes as any
     );
@@ -577,12 +575,12 @@ test('17. Vercel /api handlers work for admin login, catch-all routing, stats, o
     assert.equal(ordersRes.parseJson().success, true);
     assert.ok(Array.isArray(ordersRes.parseJson().orders));
 
-    // Authenticated /api/admin/email-status via catch-all -> 200 JSON
+    // Authenticated /api/admin/email-status -> 200 JSON
     const emailStatusRes = createMockVercelRes();
-    await catchAllHandler(
+    await apiHandler(
       {
         method: 'GET',
-        url: '/api/admin/email-status',
+        url: '/api/index?__route=admin/email-status',
         headers: { authorization: `Bearer ${token}` },
         query: {},
       } as any,
@@ -591,15 +589,15 @@ test('17. Vercel /api handlers work for admin login, catch-all routing, stats, o
     assert.equal(emailStatusRes.statusCode, 200);
     assert.equal(emailStatusRes.parseJson().success, true);
 
-    // Authenticated /api/inventory -> 200 JSON
+    // GET /api/inventory via rewrite -> 200 JSON
     const invRes = createMockVercelRes();
-    await inventoryHandler({ method: 'GET' } as any, invRes as any);
+    await apiHandler({ method: 'GET', url: '/api/index?__route=inventory', headers: {} } as any, invRes as any);
     assert.equal(invRes.statusCode, 200);
     assert.equal(invRes.parseJson().success, true);
 
     // Verify status & reconcile validation paths respond cleanly in JSON
     const statusMissingRes = createMockVercelRes();
-    await statusHandler(
+    await apiHandler(
       {
         method: 'PATCH',
         url: '/api/admin/status',
@@ -611,7 +609,7 @@ test('17. Vercel /api handlers work for admin login, catch-all routing, stats, o
     assert.equal(statusMissingRes.statusCode, 400);
 
     const reconcileMissingRes = createMockVercelRes();
-    await reconcileHandler(
+    await apiHandler(
       {
         method: 'POST',
         url: '/api/admin/reconcile',

@@ -110,16 +110,14 @@ function vercelApiDevPlugin(): Plugin {
           });
 
           const pathname = parsedUrl.pathname.replace(/\/+$/, '');
-          const directRelPath = `.${pathname}.ts`;
-          const directFile = path.resolve(rootDir, directRelPath);
-          if (fs.existsSync(directFile)) {
-            const mod = await server.ssrLoadModule(directRelPath);
-            await mod.default(vercelReq, vercelRes);
+          if (pathname === '/api/stripe/webhook') {
+            const webhookMod = await server.ssrLoadModule('/api/stripe-webhook.ts');
+            await webhookMod.default(vercelReq, vercelRes);
             return;
           }
 
-          const catchAll = await server.ssrLoadModule('/api/[...route].ts');
-          await catchAll.default(vercelReq, vercelRes);
+          const routerMod = await server.ssrLoadModule('/api/index.ts');
+          await routerMod.default(vercelReq, vercelRes);
         } catch (err) {
           if (!res.writableEnded) {
             next(err);

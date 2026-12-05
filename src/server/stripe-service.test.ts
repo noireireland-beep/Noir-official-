@@ -4,7 +4,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import apiHandler from '../../api/[...route].js';
+import apiHandler from '../../api/index.js';
+import webhookHandler from '../../api/stripe-webhook.js';
 import {
   resolveStripeConfig,
   getSafeStripeStatus,
@@ -467,6 +468,12 @@ test('9. Vercel /api/stripe/webhook reads exact formatted raw bytes from PassThr
     let responseJson: any = null;
     const mockRes: any = {
       setHeader() {},
+      set statusCode(code: number) {
+        statusCode = code;
+      },
+      get statusCode() {
+        return statusCode;
+      },
       status(code: number) {
         statusCode = code;
         return mockRes;
@@ -475,10 +482,14 @@ test('9. Vercel /api/stripe/webhook reads exact formatted raw bytes from PassThr
         responseJson = data;
         return mockRes;
       },
-      end() {},
+      end(chunk?: string | Buffer) {
+        if (chunk) {
+          responseJson = JSON.parse(Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk));
+        }
+      },
     };
 
-    await apiHandler(mockReq, mockRes);
+    await webhookHandler(mockReq, mockRes);
     assert.equal(statusCode, 200);
     assert.deepEqual(responseJson, { received: true });
   } finally {
@@ -490,10 +501,7 @@ test('9. Vercel /api/stripe/webhook reads exact formatted raw bytes from PassThr
   }
 });
 
-test('10. Dedicated Vercel /api/stripe/status and /api/stripe/webhook handlers work directly without catch-all', async () => {
-  const statusHandler = (await import('../../api/stripe/status.js')).default;
-  const webhookHandler = (await import('../../api/stripe/webhook.js')).default;
-
+test('10. Consolidated /api/index handler serves /api/stripe/status via direct URL and Vercel ?__route rewrite, and /api/stripe-webhook handles signed payloads', async () => {
   let statusCode = 0;
   let statusBody = '';
   const statusRes: any = {
@@ -509,7 +517,7 @@ test('10. Dedicated Vercel /api/stripe/status and /api/stripe/webhook handlers w
     },
   };
 
-  await statusHandler({ method: 'GET' } as any, statusRes);
+  await apiHandler({ method: 'GET', url: '/api/index?__route=stripe/status', headers: {} } as any, statusRes);
   assert.equal(statusCode, 200);
   const parsedStatus = JSON.parse(statusBody);
   assert.equal(parsedStatus.success, true);
