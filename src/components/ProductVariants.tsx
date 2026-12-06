@@ -1697,40 +1697,24 @@ export const ProductVariants: React.FC<ProductVariantsProps> = ({
                 </span>
               </div>
 
-              <div 
-                className="relative w-full aspect-[3/4] max-h-[540px] sm:max-h-[600px] border overflow-hidden flex items-center justify-center p-2 sm:p-3 shadow-2xl"
-                style={{
-                  backgroundColor: isBlue ? '#12171E' : '#1b1a18',
-                  borderColor: isBlue ? '#465462' : 'rgba(214, 204, 186, 0.25)',
-                }}
-              >
-                <div 
-                  className="absolute inset-0 pointer-events-none"
-                  style={{
-                    background: isBlue
-                      ? 'radial-gradient(ellipse 90% 70% at 50% 35%, #263443 0%, #14191F 100%)'
-                      : 'radial-gradient(ellipse 90% 70% at 50% 35%, #2B2A28 0%, #161616 100%)',
-                  }}
+              <div className="relative w-full shadow-2xl">
+                <img
+                  key={currentFitModel.image}
+                  src={currentFitModel.image}
+                  alt={`${currentFitModel.label} fit — ${currentFitModel.heightImperial} (${currentFitModel.heightCm} cm), ${currentFitModel.weightKg} kg wearing size ${currentFitModel.sizeWorn}`}
+                  className="w-full h-auto block filter contrast-[1.02]"
+                  loading="lazy"
+                  decoding="async"
                 />
-                <div className="plate-grain absolute inset-0 pointer-events-none opacity-20" />
-
-                {(['male', 'female'] as const).map((gender) => {
-                  const model = FIT_MODELS[gender];
-                  const isActiveModel = activeGender === gender;
-                  return (
-                    <img
-                      key={gender}
-                      src={model.image}
-                      alt={`${model.label} fit — ${model.heightImperial} (${model.heightCm} cm), ${model.weightKg} kg wearing size ${model.sizeWorn}`}
-                      aria-hidden={!isActiveModel}
-                      className={`absolute inset-0 z-10 w-full h-full object-contain object-center p-2 sm:p-3 filter contrast-[1.02] transition-opacity duration-300 ease-out ${
-                        isActiveModel ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                      }`}
-                      loading="lazy"
-                      decoding="async"
-                    />
-                  );
-                })}
+                {/* Preload alternate fit model image without affecting layout or borders */}
+                <img
+                  src={FIT_MODELS[activeGender === 'male' ? 'female' : 'male'].image}
+                  alt=""
+                  aria-hidden="true"
+                  className="hidden"
+                  loading="lazy"
+                  decoding="async"
+                />
               </div>
             </div>
 

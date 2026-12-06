@@ -61,6 +61,9 @@ export const PolaroidSection: React.FC = () => {
           backface-visibility: hidden;
           box-sizing: border-box;
         }
+        .polaroid-face-front {
+          transform: rotateY(0deg);
+        }
         .polaroid-face-back {
           transform: rotateY(180deg);
         }
@@ -98,6 +101,27 @@ export const PolaroidSection: React.FC = () => {
             inset 0 1px 0 rgba(255, 255, 255, 0.22);
           backdrop-filter: blur(1px);
         }
+        .polaroid-tape-back {
+          background:
+            repeating-linear-gradient(
+              -45deg,
+              rgba(255, 255, 255, 0.055) 0px,
+              rgba(255, 255, 255, 0.055) 1px,
+              transparent 1px,
+              transparent 4px
+            ),
+            linear-gradient(
+              180deg,
+              rgba(184, 88, 88, 0.56) 0%,
+              rgba(158, 66, 66, 0.62) 55%,
+              rgba(120, 44, 44, 0.7) 100%
+            );
+          box-shadow:
+            0 2px 6px rgba(0, 0, 0, 0.28),
+            inset 0 1px 0 rgba(255, 255, 255, 0.14),
+            inset 0 -3px 6px rgba(0, 0, 0, 0.35);
+          backdrop-filter: blur(1.5px);
+        }
         .handwritten-ink {
           font-family: 'Caveat', cursive, system-ui;
           font-variant-ligatures: normal;
@@ -120,21 +144,6 @@ export const PolaroidSection: React.FC = () => {
           }
           className="polaroid-perspective group relative cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[#FF0800] rounded-[4px] select-none transition-transform duration-300 hover:scale-[1.016]"
         >
-          {/* Tactile Crimson Archival Tape at top center */}
-          <div
-            aria-hidden="true"
-            className="polaroid-tape pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 z-30 w-24 sm:w-28 h-6 sm:h-7 -rotate-[1.8deg] rounded-[1px] opacity-90 transition-opacity duration-300"
-            style={{
-              maskImage:
-                "linear-gradient(90deg, transparent 0%, black 4%, black 96%, transparent 100%)",
-              WebkitMaskImage:
-                "linear-gradient(90deg, transparent 0%, black 4%, black 96%, transparent 100%)",
-            }}
-          >
-            {/* Subtle gold foil hairline stripe inside archival tape */}
-            <div className="w-full h-[1px] bg-[#D4AF37]/45 mt-[3px]" />
-          </div>
-
           {/* Flipper Wrapper with 4:5.55 classic Polaroid aspect ratio */}
           <div
             className={`polaroid-card-inner aspect-[4/5.55] relative shadow-[0_28px_70px_rgba(0,0,0,0.88),0_10px_24px_rgba(0,0,0,0.55)] transition-shadow duration-500 group-hover:shadow-[0_36px_85px_rgba(0,0,0,0.96),0_12px_30px_rgba(0,0,0,0.68)] ${
@@ -142,7 +151,22 @@ export const PolaroidSection: React.FC = () => {
             }`}
           >
             {/* ================= FRONT FACE: FESTIVE ARCHIVAL POLAROID FILM ================= */}
-            <div className="polaroid-face polaroid-paper rounded-[3px] p-3.5 sm:p-4.5 pb-4 sm:pb-5 flex flex-col justify-between border border-[#DFD5C5]">
+            <div className="polaroid-face polaroid-face-front polaroid-paper rounded-[3px] p-3.5 sm:p-4.5 pb-4 sm:pb-5 flex flex-col justify-between border border-[#DFD5C5]">
+              {/* Tactile Crimson Archival Tape — attached directly to the front face so it rotates in 3D */}
+              <div
+                aria-hidden="true"
+                className="polaroid-tape pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 z-30 w-24 sm:w-28 h-6 sm:h-7 -rotate-[1.8deg] rounded-[1px] opacity-90 transition-opacity duration-300"
+                style={{
+                  maskImage:
+                    "linear-gradient(90deg, transparent 0%, black 4%, black 96%, transparent 100%)",
+                  WebkitMaskImage:
+                    "linear-gradient(90deg, transparent 0%, black 4%, black 96%, transparent 100%)",
+                }}
+              >
+                {/* Subtle gold foil hairline stripe inside archival tape */}
+                <div className="w-full h-[1px] bg-[#D4AF37]/45 mt-[3px]" />
+              </div>
+
               {/* Photo Frame Container — Picture itself is 100% unmodified */}
               <div className="polaroid-window-recess relative w-full flex-1 overflow-hidden bg-[#1E1E1E]">
                 <img
@@ -231,34 +255,52 @@ export const PolaroidSection: React.FC = () => {
             </div>
 
             {/* ================= BACK FACE: EQUAL BORDER + INSIDE TEXT ================= */}
-            <div className="polaroid-face polaroid-face-back polaroid-paper rounded-[3px] p-3.5 sm:p-4.5 flex flex-col border border-[#DFD5C5]">
-              {/* Photo Frame: equal border all around, no extra bottom chin */}
-              <div className="polaroid-window-recess relative w-full h-full overflow-hidden bg-[#1E1E1E] flex items-end">
-                <img
-                  src="/assets/aistudio/file_00000000cc9881f8b295d10f6ec9c43c__2__6d551629.jpg"
-                  alt="Atelier NOIRÉ studio lookbook archive: Wear your roots, not someone else's uniform"
-                  loading="lazy"
-                  className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
-                  draggable={false}
-                />
+            <div className="polaroid-face polaroid-face-back">
+              {/* Adhesive Underside of the Archival Tape — tucked behind top cardstock edge & mirrored +1.8deg */}
+              <div
+                aria-hidden="true"
+                className="polaroid-tape-back pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 z-0 w-24 sm:w-28 h-6 sm:h-7 rotate-[1.8deg] rounded-[1px] opacity-85"
+                style={{
+                  maskImage:
+                    "linear-gradient(90deg, transparent 0%, black 4%, black 96%, transparent 100%)",
+                  WebkitMaskImage:
+                    "linear-gradient(90deg, transparent 0%, black 4%, black 96%, transparent 100%)",
+                }}
+              >
+                {/* Bleed-through shadow of the gold foil line seen through translucent adhesive film */}
+                <div className="w-full h-[1px] bg-[#D4AF37]/20 blur-[0.4px] mt-[3px]" />
+              </div>
 
-                {/* Legibility contrast scrim for handwritten inscription inside the photo */}
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent pointer-events-none"
-                />
+              {/* Back Cardstock Layer sits in front (z-10) naturally hiding the glued bottom half of the tape */}
+              <div className="relative z-10 w-full h-full polaroid-paper rounded-[3px] p-3.5 sm:p-4.5 flex flex-col border border-[#DFD5C5]">
+                {/* Photo Frame: equal border all around, no extra bottom chin */}
+                <div className="polaroid-window-recess relative w-full h-full overflow-hidden bg-[#1E1E1E] flex items-end">
+                  <img
+                    src="/assets/aistudio/file_00000000cc9881f8b295d10f6ec9c43c__2__6d551629.jpg"
+                    alt="Atelier NOIRÉ studio lookbook archive: Wear your roots, not someone else's uniform"
+                    loading="lazy"
+                    className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
+                    draggable={false}
+                  />
 
-                {/* Inside Handwritten Text: "Wear your roots, not someone else's uniform" */}
-                <div className="relative z-10 w-full p-4 sm:p-5 text-center">
-                  <p
-                    className="handwritten-ink text-white text-xl sm:text-2xl md:text-[1.75rem] font-bold leading-snug tracking-wide transform -rotate-[1deg]"
-                    style={{
-                      textShadow:
-                        "0 2px 10px rgba(0,0,0,0.95), 0 0 20px rgba(0,0,0,0.8), 0 1px 2px rgba(0,0,0,1)",
-                    }}
-                  >
-                    Wear your roots, not someone else&apos;s uniform
-                  </p>
+                  {/* Legibility contrast scrim for handwritten inscription inside the photo */}
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent pointer-events-none"
+                  />
+
+                  {/* Inside Handwritten Text: "Wear your roots, not someone else's uniform" */}
+                  <div className="relative z-10 w-full p-4 sm:p-5 text-center">
+                    <p
+                      className="handwritten-ink text-white text-xl sm:text-2xl md:text-[1.75rem] font-bold leading-snug tracking-wide transform -rotate-[1deg]"
+                      style={{
+                        textShadow:
+                          "0 2px 10px rgba(0,0,0,0.95), 0 0 20px rgba(0,0,0,0.8), 0 1px 2px rgba(0,0,0,1)",
+                      }}
+                    >
+                      Wear your roots, not someone else&apos;s uniform
+                    </p>
+                  </div>
                 </div>
               </div>
             </div>

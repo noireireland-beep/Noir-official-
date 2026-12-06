@@ -38,10 +38,14 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
   // Layer refs
   const heroFigureContainerRef = useRef<HTMLDivElement>(null);
   const redWordmarkRef = useRef<HTMLDivElement>(null);
+  const redWordmarkDropRef = useRef<HTMLDivElement>(null);
   const heroHeadRef = useRef<HTMLDivElement>(null);
+  const heroHeadEntranceRef = useRef<HTMLDivElement>(null);
   const heroFootRef = useRef<HTMLDivElement>(null);
   const topMetaRef = useRef<HTMLDivElement>(null);
   const colorwayControlsRef = useRef<HTMLDivElement>(null);
+  const wasInitiallyReadyRef = useRef<boolean>(isReady);
+  const hasTriggeredHeroDropRef = useRef<boolean>(false);
   
   // Storytelling Atmosphere ref (smoky dark monochrome gradient + off-white framing + heavy shadow base)
   const storytellingAtmosphereRef = useRef<HTMLDivElement>(null);
@@ -128,6 +132,62 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
     touchStartXRef.current = null;
     touchStartYRef.current = null;
   };
+
+  // Post-preloader subtle hero background text drop ("ARCHIVE DROP" + editorial headline)
+  useEffect(() => {
+    const dropEl = redWordmarkDropRef.current;
+    const headEl = heroHeadEntranceRef.current;
+    if (!dropEl || !headEl) return;
+
+    const isReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (isReducedMotion || wasInitiallyReadyRef.current) {
+      gsap.set(dropEl, { opacity: 1, y: 0, scale: 1 });
+      gsap.set(headEl, { opacity: 1, y: 0 });
+      hasTriggeredHeroDropRef.current = true;
+      return;
+    }
+
+    if (!isReady) {
+      gsap.set(dropEl, { opacity: 0, y: -36, scale: 0.976 });
+      gsap.set(headEl, { opacity: 0, y: 14 });
+      return;
+    }
+
+    if (hasTriggeredHeroDropRef.current) return;
+    hasTriggeredHeroDropRef.current = true;
+
+    const tl = gsap.timeline();
+    tl.fromTo(
+      dropEl,
+      { opacity: 0, y: -36, scale: 0.976 },
+      {
+        opacity: 1,
+        y: 0,
+        scale: 1,
+        duration: 1.15,
+        delay: 0.1,
+        ease: 'power3.out',
+        clearProps: 'transform',
+      },
+      0
+    ).fromTo(
+      headEl,
+      { opacity: 0, y: 14 },
+      {
+        opacity: 1,
+        y: 0,
+        duration: 0.9,
+        delay: 0.12,
+        ease: 'power2.out',
+        clearProps: 'transform',
+      },
+      0
+    );
+
+    return () => {
+      tl.kill();
+    };
+  }, [isReady]);
 
   useEffect(() => {
     const isReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -807,24 +867,29 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
           aria-hidden="true"
           className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none select-none overflow-hidden"
         >
-          {/* Desktop & Tablet: Symmetrical flanking wings with centered gap behind model */}
-          <div className="hidden md:flex items-center justify-center gap-12 md:gap-20 lg:gap-28 xl:gap-36 w-full max-w-7xl mx-auto px-6 md:px-12 transform-gpu translate-y-6 lg:translate-y-8">
-            <span className="font-extenda uppercase text-[#FF0800] text-[10.5vw] lg:text-[9.5vw] xl:text-[9vw] leading-[0.72] tracking-[-0.035em] font-black opacity-95 text-right whitespace-nowrap transform-gpu drop-shadow-[0_4px_35px_rgba(255,8,0,0.25)]">
-              ARCHIVE
-            </span>
-            <span className="font-extenda uppercase text-[#FF0800] text-[10.5vw] lg:text-[9.5vw] xl:text-[9vw] leading-[0.72] tracking-[0.14em] font-black opacity-95 text-left whitespace-nowrap transform-gpu drop-shadow-[0_4px_35px_rgba(255,8,0,0.25)]">
-              DROP
-            </span>
-          </div>
+          <div
+            ref={redWordmarkDropRef}
+            className="w-full h-full flex items-center justify-center will-change-transform"
+          >
+            {/* Desktop & Tablet: Symmetrical flanking wings with centered gap behind model */}
+            <div className="hidden md:flex items-center justify-center gap-12 md:gap-20 lg:gap-28 xl:gap-36 w-full max-w-7xl mx-auto px-6 md:px-12 transform-gpu translate-y-6 lg:translate-y-8">
+              <span className="font-extenda uppercase text-[#FF0800] text-[10.5vw] lg:text-[9.5vw] xl:text-[9vw] leading-[0.72] tracking-[-0.035em] font-black opacity-95 text-right whitespace-nowrap transform-gpu drop-shadow-[0_4px_35px_rgba(255,8,0,0.25)]">
+                ARCHIVE
+              </span>
+              <span className="font-extenda uppercase text-[#FF0800] text-[10.5vw] lg:text-[9.5vw] xl:text-[9vw] leading-[0.72] tracking-[0.14em] font-black opacity-95 text-left whitespace-nowrap transform-gpu drop-shadow-[0_4px_35px_rgba(255,8,0,0.25)]">
+                DROP
+              </span>
+            </div>
 
-          {/* Mobile: Centered, balanced architectural poster stack */}
-          <div className="flex md:hidden flex-col items-center justify-center w-full px-4 transform-gpu translate-y-2">
-            <span className="font-extenda uppercase text-[#FF0800] text-[22vw] leading-[0.72] tracking-[-0.03em] font-black opacity-95 text-center drop-shadow-[0_4px_35px_rgba(255,8,0,0.25)]">
-              ARCHIVE
-            </span>
-            <span className="font-extenda uppercase text-[#FF0800] text-[22vw] leading-[0.72] tracking-[0.14em] font-black opacity-95 text-center drop-shadow-[0_4px_35px_rgba(255,8,0,0.25)]">
-              DROP
-            </span>
+            {/* Mobile: Centered, balanced architectural poster stack */}
+            <div className="flex md:hidden flex-col items-center justify-center w-full px-4 transform-gpu translate-y-2">
+              <span className="font-extenda uppercase text-[#FF0800] text-[22vw] leading-[0.72] tracking-[-0.03em] font-black opacity-95 text-center drop-shadow-[0_4px_35px_rgba(255,8,0,0.25)]">
+                ARCHIVE
+              </span>
+              <span className="font-extenda uppercase text-[#FF0800] text-[22vw] leading-[0.72] tracking-[0.14em] font-black opacity-95 text-center drop-shadow-[0_4px_35px_rgba(255,8,0,0.25)]">
+                DROP
+              </span>
+            </div>
           </div>
         </div>
 
@@ -878,18 +943,20 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
           
           {/* Top Headline Block */}
           <div ref={heroHeadRef} className="max-w-lg lg:max-w-xl">
-            <p className="font-mono-archive text-[10px] md:text-xs text-[#D6CCBA]/70 uppercase tracking-[0.2em] mb-2">
-              ATELIER NOIRÉ / ARCHIVE DROP
-            </p>
-            <h1 className="font-serif-editorial text-3xl sm:text-5xl md:text-5xl lg:text-[3.75rem] xl:text-[4.75rem] font-normal leading-[0.94] tracking-tight text-[#D6CCBA]">
-              <span className="italic font-light mr-1 text-4xl sm:text-6xl md:text-6xl lg:text-[4.5rem] xl:text-[5.75rem]">A</span>{" "}tracksuit.<br />
-              <span className="italic font-light text-[#D6CCBA]/85">Taken a little</span><br />
-              <span className="italic font-light text-[#D6CCBA]/85">too seriously.</span>
-            </h1>
-            <p className="md:hidden mt-2.5 flex items-center gap-1.5 text-[10px] font-mono-archive uppercase tracking-[0.16em] text-[#D6CCBA]/75 whitespace-nowrap">
-              <span className="text-[#FF0800] font-bold" aria-hidden="true">↓</span>
-              <span>Swipe up for next slide · Swipe figure</span>
-            </p>
+            <div ref={heroHeadEntranceRef} className="will-change-transform">
+              <p className="font-mono-archive text-[10px] md:text-xs text-[#D6CCBA]/70 uppercase tracking-[0.2em] mb-2">
+                ATELIER NOIRÉ / ARCHIVE DROP
+              </p>
+              <h1 className="font-serif-editorial text-3xl sm:text-5xl md:text-5xl lg:text-[3.75rem] xl:text-[4.75rem] font-normal leading-[0.94] tracking-tight text-[#D6CCBA]">
+                <span className="italic font-light mr-1 text-4xl sm:text-6xl md:text-6xl lg:text-[4.5rem] xl:text-[5.75rem]">A</span>{" "}tracksuit.<br />
+                <span className="italic font-light text-[#D6CCBA]/85">Taken a little</span><br />
+                <span className="italic font-light text-[#D6CCBA]/85">too seriously.</span>
+              </h1>
+              <p className="md:hidden mt-2.5 flex items-center gap-1.5 text-[10px] font-mono-archive uppercase tracking-[0.16em] text-[#D6CCBA]/75 whitespace-nowrap">
+                <span className="text-[#FF0800] font-bold" aria-hidden="true">↓</span>
+                <span>Swipe up for next slide · Swipe figure</span>
+              </p>
+            </div>
           </div>
 
           {/* Bottom Row: Right Archive Registry Spec Stamp */}

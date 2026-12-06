@@ -30,10 +30,35 @@ test('PolaroidSection asset and inscription verification', () => {
     "Uses Caveat cursive handwriting font"
   );
 
-  // Verify 3D flip support
+  // Verify 3D flip support and tape attached inside 3D flipper on both front & back faces
   assert.ok(
     content.includes('rotateY(180deg)'),
     'Includes 3D flip transform rotateY(180deg)'
+  );
+  const flipperStart = content.indexOf('className={`polaroid-card-inner');
+  const frontTapeIdx = content.indexOf('className="polaroid-tape ');
+  const backTapeIdx = content.indexOf('className="polaroid-tape-back ');
+  assert.ok(
+    flipperStart !== -1 && frontTapeIdx > flipperStart && backTapeIdx > flipperStart,
+    'Both front tape and adhesive backside tape are inside .polaroid-card-inner so they rotate with the Polaroid in 3D'
+  );
+  assert.ok(
+    content.includes('-rotate-[1.8deg]') && content.includes('rotate-[1.8deg]'),
+    'Tape tilt mirrors naturally between front (-1.8deg) and back (+1.8deg) faces'
+  );
+});
+
+test('Fit & Silhouette Reference renders borderless without cropping aspect frame', () => {
+  const variantsPath = path.resolve('src/components/ProductVariants.tsx');
+  const fitRefSection = fs.readFileSync(variantsPath, 'utf-8').split('id="fit-reference"')[1]?.split('Technical Measurements Ledger')[0] ?? '';
+  assert.ok(fitRefSection.length > 0, 'Located Fit & Silhouette Reference section');
+  assert.ok(
+    !fitRefSection.includes('aspect-[3/4]') && !fitRefSection.includes('p-2 sm:p-3'),
+    'Fit & Silhouette Reference image container omits mismatched 3:4 aspect and frame padding'
+  );
+  assert.ok(
+    fitRefSection.includes('w-full h-auto block'),
+    'Fit & Silhouette Reference photo uses w-full h-auto so nothing is ever cropped'
   );
 });
 

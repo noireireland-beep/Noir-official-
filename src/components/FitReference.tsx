@@ -82,20 +82,12 @@ export const FitReference: React.FC = () => {
               <span>SIZE {current.sizeWorn}</span>
             </div>
 
-            <div className="relative w-full max-w-lg aspect-square bg-[#1b1a18] border border-[#D6CCBA]/25 overflow-hidden flex items-center justify-center shadow-2xl">
-              <div 
-                className="absolute inset-0 pointer-events-none"
-                style={{
-                  background: 'radial-gradient(ellipse 90% 70% at 50% 35%, #2B2A28 0%, #1a1918 65%, #141312 100%)',
-                }}
-              />
-              <div className="plate-grain absolute inset-0 pointer-events-none" />
-
+            <div className="relative w-full max-w-lg shadow-2xl">
               <img 
                 key={current.image}
                 src={current.image} 
                 alt={`${current.label} fit and silhouette — ${current.heightImperial} (${current.heightCm} cm), ${current.weightKg} kg wearing size ${current.sizeWorn}`}
-                className="relative z-10 w-full h-full object-cover object-center filter contrast-[1.02] transition-opacity duration-500"
+                className="w-full h-auto block filter contrast-[1.02]"
                 loading="lazy"
               />
             </div>
