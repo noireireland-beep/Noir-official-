@@ -21,7 +21,9 @@ import { PolaroidSection } from './components/PolaroidSection';
 import { ArchivePreloader } from './components/ArchivePreloader';
 import { CustomerCareModal, CareModalTab } from './components/CustomerCareModal';
 import { CartToast, CartToastData } from './components/CartToast';
+import { WhatsAppButton } from './components/WhatsAppButton';
 import { addCartVariantItem } from './utils/cartSelection';
+import { shouldShowWhatsAppButton } from './utils/whatsappConcierge';
 import {
   computeArchiveTargetScrollY,
   computeStoryReplayScrollY,
@@ -68,6 +70,12 @@ export default function App() {
     const s = new URLSearchParams(window.location.search).get('stripe_status');
     return s === 'success' || s === 'cancelled';
   });
+  const [isHeroAnimationDone, setIsHeroAnimationDone] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const s = new URLSearchParams(window.location.search).get('stripe_status');
+    return s === 'success' || s === 'cancelled';
+  });
+  const [isHeroOpeningVisible, setIsHeroOpeningVisible] = useState<boolean>(true);
   const [stripeReturnState, setStripeReturnState] = useState<StripeReturnState | null>(null);
   const [transitionLabel, setTransitionLabel] = useState<string>('ENTERING ARCHIVE');
   const isArchiveReadyRef = React.useRef<boolean>(isArchiveReady);
@@ -839,6 +847,8 @@ export default function App() {
           onSelectColorway={setSelectedColor}
           onSkipStory={handleSkipStory}
           onFastExitToArchive={handleFastExitToArchive}
+          onEntranceAnimationEnd={() => setIsHeroAnimationDone(true)}
+          onHeroOpeningChange={setIsHeroOpeningVisible}
         />
 
         {/* Chapter 03: Editorial Garment Archive & Acquisition Catalogue (Layers A, B, C & Merged Fit Reference at bottom) */}
@@ -887,6 +897,18 @@ export default function App() {
         isOpen={isCareModalOpen} 
         onClose={handleCloseCareModal} 
         initialTab={careModalTab} 
+      />
+
+      {/* Concierge WhatsApp Floating Action Button (appears after preloader & hero drop complete) */}
+      <WhatsAppButton
+        visible={shouldShowWhatsAppButton({
+          isPreloaderDone: isArchiveReady,
+          isHeroAnimationDone,
+          isAdminRoute,
+          isOverlayBlocking:
+            isCartOpen || isCareModalOpen || isSizeGuideModalOpen || Boolean(cartToast),
+        })}
+        avoidBottomCenterPill={isHeroOpeningVisible}
       />
     </div>
   );

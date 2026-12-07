@@ -23,6 +23,8 @@ interface HeroSequenceProps {
   onSelectColorway?: (color: 'carbon' | 'blue-charcoal') => void;
   onSkipStory?: () => void;
   onFastExitToArchive?: () => void;
+  onEntranceAnimationEnd?: () => void;
+  onHeroOpeningChange?: (isOpeningVisible: boolean) => void;
 }
 
 export const HeroSequence: React.FC<HeroSequenceProps> = ({ 
@@ -31,6 +33,8 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
   onSelectColorway,
   onSkipStory,
   onFastExitToArchive,
+  onEntranceAnimationEnd,
+  onHeroOpeningChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -46,6 +50,10 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
   const colorwayControlsRef = useRef<HTMLDivElement>(null);
   const wasInitiallyReadyRef = useRef<boolean>(isReady);
   const hasTriggeredHeroDropRef = useRef<boolean>(false);
+  const onEntranceAnimationEndRef = useRef(onEntranceAnimationEnd);
+  onEntranceAnimationEndRef.current = onEntranceAnimationEnd;
+  const onHeroOpeningChangeRef = useRef(onHeroOpeningChange);
+  onHeroOpeningChangeRef.current = onHeroOpeningChange;
   
   // Storytelling Atmosphere ref (smoky dark monochrome gradient + off-white framing + heavy shadow base)
   const storytellingAtmosphereRef = useRef<HTMLDivElement>(null);
@@ -133,6 +141,11 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
     touchStartYRef.current = null;
   };
 
+  // Keep parent informed whether opening bottom colorway bar is on screen
+  useEffect(() => {
+    onHeroOpeningChangeRef.current?.(storyState.chapter.index === 0);
+  }, [storyState.chapter.index]);
+
   // Post-preloader subtle hero background text drop ("ARCHIVE DROP" + editorial headline)
   useEffect(() => {
     const dropEl = redWordmarkDropRef.current;
@@ -144,6 +157,7 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
       gsap.set(dropEl, { opacity: 1, y: 0, scale: 1 });
       gsap.set(headEl, { opacity: 1, y: 0 });
       hasTriggeredHeroDropRef.current = true;
+      onEntranceAnimationEndRef.current?.();
       return;
     }
 
@@ -156,7 +170,11 @@ export const HeroSequence: React.FC<HeroSequenceProps> = ({
     if (hasTriggeredHeroDropRef.current) return;
     hasTriggeredHeroDropRef.current = true;
 
-    const tl = gsap.timeline();
+    const tl = gsap.timeline({
+      onComplete: () => {
+        onEntranceAnimationEndRef.current?.();
+      },
+    });
     tl.fromTo(
       dropEl,
       { opacity: 0, y: -36, scale: 0.976 },
